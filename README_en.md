@@ -4,14 +4,14 @@
 
 # Skylight
 
-**Native macOS Liquid Glass Dynamic Notch & Menu Bar Air Quality Monitor for Daikin Air Sensors**
+**Native macOS Liquid Glass Dynamic Notch & Menu Bar Utility: Daikin Air Quality, Keep-Awake & Local Network Traffic Monitor**
 
 [简体中文](README.md) | **English**
 
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Release](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![Changelog](https://img.shields.io/badge/Changelog-v1.23-green)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v2.6-green)](CHANGELOG.md)
 
 </div>
 
@@ -148,7 +148,7 @@ open "build/Skylight.app"
 
 ## Privacy & Local Storage
 
-- **History Database**: Stored locally at `~/Library/Application Support/Skylight/history.sqlite` (no third-party analytics or telemetry).
+- **Local SQLite Databases**: Air readings are stored at `~/Library/Application Support/Skylight/history.sqlite` and network traffic at `~/Library/Application Support/Skylight/traffic.sqlite` — 100% local computation with zero telemetry.
 - **MQTT Credentials**: IoTCloud MQTT passwords are kept strictly in runtime session memory and are **never written to disk**.
 
 ## Changelog
@@ -162,3 +162,38 @@ Skylight integrates with the firmware, community MQTT service, and IoTCloud plat
 - **Phicomm-IO / Community Firmware & Docs**: [https://phicomm-io.github.io](https://phicomm-io.github.io)
 - **IoTCloud Community MQTT**: [https://github.com/phicomm-io/iotcloud-community-mqtt](https://github.com/phicomm-io/iotcloud-community-mqtt)
 - **IoTCloud Web Console**: [https://mqtt.fjrcn.cn/#/login](https://mqtt.fjrcn.cn/#/login)
+
+---
+
+## What's New in v2 (v2.1 – v2.6)
+
+Starting with **v2**, Skylight expands into an all-in-one macOS Liquid Glass utility with three independent modules — **Air**, **Awake**, and **Traffic** — each controlled by its own unified hero on/off card (turning off Air halts polling; turning off Traffic stops the background collector for zero overhead):
+
+- **New Awake (Keep-Awake) Module**:
+  - **Closed-Lid Awake** via a tightly scoped helper (`skylight-pmset`), **Keep Screen Awake & Unlocked**, and **Dim Built-In Display When Idle** (`0%–100%` target brightness + custom delay; smoothly dims only the MacBook built-in screen while external displays stay bright).
+  - **Auto-Off Timers** (`15m`–`8h` / custom with closed-lid sleep), **Lock Screen When Lid Opens**, **Caps Lock / Custom Global Shortcuts** (with password-field Secure Input & CJK input-source protection), **zero-subprocess Hotspot Keep-Alive**, menu bar LED dot, and a non-activating Notch top-left Awake toggle.
+- **New Network Traffic Module (Zero-Privilege, No SIP Changes)**:
+  - **Overview**: Monthly total, quota remaining & projected month-end total, 7-day trend curve, and Top Apps grid with drill-down.
+  - **Analysis**: **Apps** & **Sites & Services** views across **10m – Month**, **Curve** vs. **7×24 Hourly Heatmap**, per-network filter, remote host expansion, and **CSV / JSON export**.
+  - **Live Throughput**: Rolling **60s / 5m / 15m** speed graph, separate LAN (excluded) rate, clickable active processes, and automatic proxy/VPN deduplication (attributing proxied traffic back to originating apps).
+  - **Quotas & Alerts**: Monthly/weekly/daily limits, per-network limits, per-app quota rules, custom threshold & sustained abnormal upload alerts, decoupled `TrafficControlEngine` protocol hooks, plus **Live Speed** mode in the menu bar and optional speed pill in the Dynamic Notch.
+- **Standalone Window Global Polish**:
+  - Centered 4-tab toolbar (**Air / Awake / Traffic / Settings**), symmetrically aligned circular icon-only Quit button at top-right, and global top & bottom hardware progressive blur masks.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/v2-popover-air.jpg" alt="v2 Popover Air Tab" width="88%" /><br />
+      <sub><b>Menu Bar Popover · Air (v2)</b> — 4-tab navigation, unified Air hero toggle card, and 6 live metrics</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/v2-popover-awake.jpg" alt="v2 Popover Awake Tab" width="88%" /><br />
+      <sub><b>Menu Bar Popover · Awake (v2)</b> — Auto-off timer, closed-lid awake, idle built-in dimming, and collapsible advanced controls</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/v2-window-traffic.jpg" alt="v2 Standalone Window Traffic Overview" width="92%" />
+</p>
+<p align="center"><em>Standalone Window · Traffic Overview (v2) — Centered 4-tab bar, symmetric top-right power button, Traffic hero toggle card, monthly projection, 7-day trend, Top Apps, and progressive top/bottom blur.</em></p>

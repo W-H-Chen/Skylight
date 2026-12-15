@@ -4,14 +4,14 @@
 
 # Skylight
 
-**面向大金空气传感器的 macOS 原生液态玻璃灵动刘海（Liquid Glass Dynamic Notch）与状态栏空气质量监测工具**
+**集大金空气监测、合盖常醒与本机网络流量监控于一体的 macOS 原生液态玻璃灵动刘海与状态栏工具**
 
 **简体中文** | [English](README_en.md)
 
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![架构](https://img.shields.io/badge/架构-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![版本](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![更新日志](https://img.shields.io/badge/更新日志-v1.23-green)](CHANGELOG.md)
+[![更新日志](https://img.shields.io/badge/更新日志-v2.6-green)](CHANGELOG.md)
 
 </div>
 
@@ -148,7 +148,7 @@ open "build/Skylight.app"
 
 ## 隐私与本地数据
 
-- **历史数据库**：所有监测数据均保存在本地 `~/Library/Application Support/Skylight/history.sqlite`，不包含任何第三方统计或追踪代码。
+- **历史数据库**：空气数据保存在 `~/Library/Application Support/Skylight/history.sqlite`，网络流量数据保存在 `~/Library/Application Support/Skylight/traffic.sqlite`，全部数据均在本机计算，不包含任何第三方统计或追踪代码。
 - **账号安全**：IoTCloud MQTT 密码仅保存在本次运行的内存中，**不会写入本地磁盘**。
 
 ## 更新日志
@@ -162,3 +162,38 @@ open "build/Skylight.app"
 - **Phicomm-IO 固件与文档站**：[https://phicomm-io.github.io](https://phicomm-io.github.io)
 - **IoTCloud Community MQTT**：[https://github.com/phicomm-io/iotcloud-community-mqtt](https://github.com/phicomm-io/iotcloud-community-mqtt)
 - **IoTCloud 云平台登录**：[https://mqtt.fjrcn.cn/#/login](https://mqtt.fjrcn.cn/#/login)
+
+---
+
+## v2 大版本全新功能与界面预览（v2.1 ～ v2.6）
+
+从 **v2** 大版本开始，Skylight 升级为集 **「空气」·「常醒」·「流量」** 三大原生模块于一体的 macOS 状态栏与灵动刘海工具，且三大模块各自配备独立的液态玻璃主开关卡片（关闭即彻底停止对应后台轮询或采集，零额外开销）：
+
+- **全新「常醒」防休眠模块**：
+  - 支持 **合盖不休眠**（受限助手 `skylight-pmset` 免密切换）、**保持不熄屏、不锁屏**、以及 **空闲时调暗内建屏背光**（`0%～100%` 亮度调节与自定义空闲时间，仅对 MacBook 内建屏平滑渐暗，外接显示器始终常亮）。
+  - 支持 **定时关闭**（`15m` ～ `8h` / 自定义，合盖到点主动休眠）、**开盖自动锁屏**、**Caps Lock / 自定义全局快捷键**（内置密码框防全大写与中英文输入法防误关保护）、**零子进程手机热点保活**，以及菜单栏常醒绿 / 灰 LED 状态灯与灵动刘海左上角免焦点快捷开关。
+- **全新「流量」网络监控模块（零权限免关 SIP 开箱即用）**：
+  - **总览**：本月总流量、月度配额剩余进度与月底预测、近 7 天日均与趋势曲线、本月 Top 应用排行与点击下钻。
+  - **分析**：支持 `应用` / `网站与服务` 双维度切换、`10 分钟` ～ `本月` 任意时段、`曲线` / `7×24 热力图`、按网络筛选（Wi-Fi / 有线 / 个人热点）、单应用详情与远端主机展开、以及 **CSV / JSON 一键导出**。
+  - **实时**：`60s` / `5m` / `15m` 滚动速率曲线、局域网（不计入）速率分离、活跃进程点击筛选；自动识别本地代理端口与 Fake-IP TUN 网段并排除代理/VPN 重复计费。
+  - **规则与配额**：月 / 周 / 日全局上限、按网络月上限、单 App 配额、自定义预警阈值与**异常上传速率告警**；代码层预留 `TrafficControlEngine` 解耦协议接口，状态栏新增「实时网速」模式、灵动刘海新增实时网速微胶囊。
+- **独立窗口全局交互升级**：
+  - 顶部导航升级为四段式居中布局（`空气` ｜ `常醒` ｜ `流量` ｜ `设置`），右上角精简为左右边距对称的圆形纯图标退出按钮，并全局启用顶底硬件渐进模糊遮罩。
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/v2-popover-air.jpg" alt="v2 状态栏小窗口 · 空气页与独立主开关" width="88%" /><br />
+      <sub><b>状态栏小窗口 · 空气页（v2）</b> — 四段式顶部切换、空气独立主开关卡片与六项实时指标</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/v2-popover-awake.jpg" alt="v2 状态栏小窗口 · 常醒页" width="88%" /><br />
+      <sub><b>状态栏小窗口 · 常醒页（v2）</b> — 定时关闭、合盖不休眠、空闲调暗内建屏背光与可展开高级设置</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/v2-window-traffic.jpg" alt="v2 独立大窗口 · 流量总览页" width="92%" />
+</p>
+<p align="center"><em>独立大窗口 · 流量总览页（v2） — 居中四段导航、右上角对称电源图标、流量主开关卡片、月度统计、近 7 天趋势、本月 Top 应用与顶底渐进模糊遮罩。</em></p>
