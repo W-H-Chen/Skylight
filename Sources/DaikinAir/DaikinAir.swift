@@ -123,6 +123,23 @@ enum PopoverBackgroundStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum AppTab: Int, CaseIterable, Identifiable {
+    case air = 0
+    case awake = 1
+    case traffic = 2
+    case settings = 3
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .air: return L10n.t("空气", "Air")
+        case .awake: return L10n.t("常醒", "Awake")
+        case .traffic: return L10n.t("流量", "Traffic")
+        case .settings: return L10n.t("设置", "Settings")
+        }
+    }
+}
+
 enum SettingsCategory: String, CaseIterable, Identifiable {
     case connection, appearance, other, about
 
@@ -343,9 +360,29 @@ struct DeviceDisplay {
     @Published var cloudError = ""
     @Published private(set) var defaultCloudUsername: String = Meter.fallbackDefaultUsername
 
+    @Published var airEnabled: Bool = UserDefaults.standard.object(forKey: "airMonitoringEnabled") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(airEnabled, forKey: "airMonitoringEnabled")
+            if airEnabled {
+                scheduleRefresh()
+                Task { await refresh() }
+            } else {
+                ticker?.invalidate()
+                ticker = nil
+                busy = false
+                cloudStatus = ""
+            }
+        }
+    }
+    let awake = AwakeManager()
+    let traffic = TrafficManager()
     @Published private(set) var devices: [String: DeviceDisplay] = [:]
     @Published private(set) var preferred = UserDefaults.standard.string(forKey: "selectedSensor")
-    @Published var editing = false
+    @Published var activeTab: AppTab = .air
+    var editing: Bool {
+        get { activeTab == .settings }
+        set { activeTab = newValue ? .settings : .air }
+    }
     @Published var busy = false
     @Published private(set) var cloudStatus = ""
     @Published private(set) var refreshInterval = 30
@@ -387,6 +424,9 @@ struct DeviceDisplay {
     @Published var notchShadow = UserDefaults.standard.object(forKey: "notchShadow") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notchShadow, forKey: "notchShadow") }
     }
+    @Published var notchShowTraffic = UserDefaults.standard.object(forKey: "notchShowTraffic") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(notchShowTraffic, forKey: "notchShowTraffic") }
+    }
     @Published var showMenuBarIcon = UserDefaults.standard.bool(forKey: "showMenuBarIcon") {
         didSet { UserDefaults.standard.set(showMenuBarIcon, forKey: "showMenuBarIcon") }
     }
@@ -400,6 +440,11 @@ struct DeviceDisplay {
         rawValue: UserDefaults.standard.string(forKey: "popoverBackground") ?? ""
     ) ?? .liquid {
         didSet { UserDefaults.standard.set(popoverBackground.rawValue, forKey: "popoverBackground") }
+    }
+    @Published var awakeCardStyle = PopoverBackgroundStyle(
+        rawValue: UserDefaults.standard.string(forKey: "awakeCardStyle") ?? ""
+    ) ?? .liquid {
+        didSet { UserDefaults.standard.set(awakeCardStyle.rawValue, forKey: "awakeCardStyle") }
     }
     @Published var settingsCategory: SettingsCategory = .connection
     static let defaultLiquidDarkening = 0.70
@@ -647,8 +692,10 @@ struct DeviceDisplay {
             customRefreshText = String(saved)
             refreshInterval = saved
         }
-        scheduleRefresh()
-        Task { await refresh() }
+        if airEnabled {
+            scheduleRefresh()
+            Task { await refresh() }
+        }
     }
 
     private func persistLANEntries() {
@@ -699,6 +746,10 @@ struct DeviceDisplay {
 
     private func scheduleRefresh() {
         ticker?.invalidate()
+        guard airEnabled else {
+            ticker = nil
+            return
+        }
         let timer = Timer(timeInterval: Double(refreshInterval), repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
         }
@@ -737,10 +788,12 @@ struct DeviceDisplay {
         scheduleRefresh()
     }
 
-    func setEditing(_ value: Bool, animated: Bool = true) {
-        guard value != editing else { return }
-        if value {
+    func setActiveTab(_ tab: AppTab, animated: Bool = true) {
+        guard tab != activeTab else { return }
+        if tab != .air {
             HoverChartController.shared.hideImmediately()
+        }
+        if tab == .settings {
             lanError = ""
             cloudError = ""
             launchAtLoginError = ""
@@ -749,13 +802,24 @@ struct DeviceDisplay {
         } else {
             cloudDraftPassword = ""
         }
+        if tab == .awake {
+            awake.refreshAccessibilityStatus()
+            Task { await awake.refreshHelperStatus() }
+        }
+        if tab == .traffic {
+            traffic.refreshAllSnapshots()
+        }
         if animated {
             withAnimation(.easeInOut(duration: 0.20)) {
-                editing = value
+                activeTab = tab
             }
         } else {
-            editing = value
+            activeTab = tab
         }
+    }
+
+    func setEditing(_ value: Bool, animated: Bool = true) {
+        setActiveTab(value ? .settings : .air, animated: animated)
     }
 
     func select(_ id: String) {
@@ -996,6 +1060,7 @@ struct DeviceDisplay {
         prefetchedLAN: [String: LocalSnapshot] = [:],
         prefetchedCloud: [String: [String: CloudDevice]] = [:]
     ) async {
+        guard airEnabled else { return }
         guard !busy else { return }
         validateDataSource()
         guard hasAnyDataSource else {
@@ -1697,21 +1762,18 @@ private struct ModeGlassSwitcher: View {
 
     var body: some View {
         let _ = meter.language
-        let binding = Binding(
-            get: { meter.editing },
-            set: { meter.setEditing($0) }
+        let binding = Binding<AppTab>(
+            get: { meter.activeTab },
+            set: { meter.setActiveTab($0) }
         )
         LiquidGlassSegmentedBar(
-            items: [
-                .init(title: L10n.t("空气数据", "Air Data"), value: false),
-                .init(title: L10n.t("设置", "Settings"), value: true)
-            ],
+            items: AppTab.allCases.map { .init(title: $0.title, value: $0) },
             selection: binding,
             controlSize: .large,
             distribution: .fillEqually,
             roleKind: .tabs
         )
-        .frame(width: 162, height: 28)
+        .frame(width: 248, height: 28)
     }
 }
 
@@ -2468,6 +2530,7 @@ struct Panel: View {
     var openMainWindow: (() -> Void)? = nil
     var expanded = false
     var chromeMargin: CGFloat = 20
+    var topMargin: CGFloat = 10
     var bottomMargin: CGFloat = 20
     @ObservedObject private var hoverController = HoverChartController.shared
 
@@ -2481,9 +2544,9 @@ struct Panel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: expanded ? 16 : 12) {
             if !expanded {
-                HStack(alignment: .center) {
+                HStack(alignment: .center, spacing: 6) {
                     ModeGlassSwitcher(meter: meter)
-                    Spacer()
+                    Spacer(minLength: 4)
                     if let openMainWindow {
                         CircularGlassIconButton(
                             symbol: Self.openWindowSymbol,
@@ -2493,21 +2556,41 @@ struct Panel: View {
                             openMainWindow()
                         }
                     }
+                    CircularGlassIconButton(
+                        symbol: "power",
+                        helpText: L10n.t("关闭应用", "Quit App")
+                    ) {
+                        NSApp.terminate(nil)
+                    }
                 }
             }
 
-            if meter.editing {
-                settingsContent
-            } else {
+            switch meter.activeTab {
+            case .air:
                 readingsContent
+            case .awake:
+                AwakeDashboardView(
+                    awake: meter.awake,
+                    expanded: expanded,
+                    cardStyle: meter.awakeCardStyle
+                )
+            case .traffic:
+                TrafficDashboardView(
+                    traffic: meter.traffic,
+                    expanded: expanded,
+                    cardStyle: meter.awakeCardStyle,
+                    openMainWindow: openMainWindow
+                )
+            case .settings:
+                settingsContent
             }
 
             footerSection
         }
         .padding(.horizontal, expanded ? chromeMargin : 16)
-        .padding(.top, expanded ? 10 : 14)
+        .padding(.top, expanded ? topMargin : 14)
         .padding(.bottom, expanded ? bottomMargin : 14)
-        .frame(width: expanded ? nil : 348)
+        .frame(width: expanded ? nil : 362)
         .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
         .background {
             if !expanded {
@@ -2520,66 +2603,131 @@ struct Panel: View {
     private var footerSection: some View {
         let display = meter.displayed
         if expanded {
-            HStack(alignment: .bottom) {
-                if !meter.editing {
-                    VStack(alignment: .leading, spacing: 4) {
-                        let cloudLine = (!meter.cloudStatus.isEmpty && meter.cloudStatus != display.detail)
-                            ? meter.cloudStatus : ""
-                        IoTCloudStatusRow(statusText: cloudLine, url: meter.activeCloudWebURL)
-                        if let url = meter.activeLANURL {
-                            SubtleExternalLinkButton(title: L10n.t("设备网页", "Device Web"), url: url)
-                                .padding(.leading, -6)
-                        }
+            if meter.activeTab == .air {
+                let cloudLine = (!meter.cloudStatus.isEmpty && meter.cloudStatus != display.detail)
+                    ? meter.cloudStatus : ""
+                HStack(alignment: .center, spacing: 14) {
+                    IoTCloudStatusRow(statusText: cloudLine, url: meter.activeCloudWebURL)
+                    if let url = meter.activeLANURL {
+                        SubtleExternalLinkButton(title: L10n.t("设备网页", "Device Web"), url: url)
                     }
+                    Spacer()
                 }
-                Spacer()
-                QuitPillButton()
+                .padding(.top, 4)
             }
-            .padding(.top, 4)
         } else {
-            VStack(alignment: .leading, spacing: 10) {
-                if !meter.editing {
-                    VStack(alignment: .leading, spacing: 4) {
+            if meter.activeTab == .air {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .center, spacing: 10) {
                         if !meter.cloudStatus.isEmpty && meter.cloudStatus != display.detail {
                             IoTCloudStatusRow(statusText: meter.cloudStatus, url: meter.activeCloudWebURL)
-                        }
-                        HStack(alignment: .center) {
-                            Text(display.detail)
+                        } else {
+                            Text(meter.airEnabled ? display.detail : L10n.t("空气监测已关闭", "Air monitoring paused"))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            Spacer(minLength: 6)
-                            if let url = meter.activeLANURL {
-                                SubtleExternalLinkButton(title: L10n.t("设备网页", "Device Web"), url: url)
-                                    .padding(.trailing, -6)
-                            }
+                        }
+                        Spacer(minLength: 6)
+                        if let url = meter.activeLANURL {
+                            SubtleExternalLinkButton(title: L10n.t("设备网页", "Device Web"), url: url)
+                                .padding(.trailing, -6)
                         }
                     }
-                }
-
-                Divider().opacity(0.45)
-
-                HStack(alignment: .center) {
-                    Text("Skylight")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary.opacity(0.56))
-                    Spacer()
-                    QuitPillButton()
                 }
             }
         }
     }
 
+    private var airHeroStatusCard: some View {
+        let display = meter.displayed
+        let activeGreen = Color(red: 0.22, green: 0.78, blue: 0.45)
+        let warningAmber = Color(red: 0.94, green: 0.65, blue: 0.18)
+        let ledState: AwakeLEDState = !meter.airEnabled ? .off : (display.stale ? .warning : .active)
+        let badgeColor: Color = !meter.airEnabled ? .secondary : (display.stale ? warningAmber : activeGreen)
+        let badgeText: String = {
+            guard meter.airEnabled else { return L10n.t("已关闭", "Off") }
+            if display.stale {
+                return display.detail.isEmpty ? L10n.t("离线", "Offline") : display.detail
+            }
+            return L10n.t("\(display.channel.statusTitle) · 监测中", "\(display.channel.statusTitle) · Active")
+        }()
+
+        return HStack(alignment: .center, spacing: expanded ? 14 : 10) {
+            AwakeLEDDot(state: ledState, size: expanded ? 12 : 10)
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(L10n.t("空气", "Air"))
+                        .font(expanded ? .title3.weight(.semibold) : .subheadline.weight(.semibold))
+                    Text(badgeText)
+                        .font(.system(size: expanded ? 11.5 : 10.5, weight: .semibold))
+                        .foregroundStyle(badgeColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background(badgeColor.opacity(0.13), in: Capsule())
+                        .lineLimit(1)
+                }
+                if expanded {
+                    Text(
+                        meter.airEnabled
+                            ? L10n.t(
+                                "采样间隔：\(refreshPresetLabel(meter.refreshInterval)) · 支持局域网与 IoTCloud 自动优选",
+                                "Interval: \(refreshPresetLabel(meter.refreshInterval)) · Auto LAN & IoTCloud"
+                            )
+                            : L10n.t(
+                                "已停止局域网与 IoTCloud 后台轮询，本地历史曲线仍可查看",
+                                "LAN & IoTCloud polling stopped; local history remains viewable"
+                            )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            if expanded {
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text(meter.airEnabled ? refreshPresetLabel(meter.refreshInterval) : "—")
+                        .font(.system(size: 18, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(meter.airEnabled ? .primary : .secondary)
+                    Text(meter.airEnabled ? L10n.t("轮询周期", "Poll Interval") : L10n.t("已暂停轮询", "Polling Off"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.trailing, 6)
+            }
+
+            AwakeActionPillButton(
+                title: meter.airEnabled ? L10n.t("关闭", "Turn Off") : L10n.t("开启", "Turn On"),
+                symbol: meter.airEnabled ? "pause.circle.fill" : "aqi.medium",
+                prominent: !meter.airEnabled,
+                tint: activeGreen,
+                compact: !expanded
+            ) {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    meter.airEnabled.toggle()
+                }
+            }
+        }
+        .padding(expanded ? 16 : 12)
+        .awakeCardSurface(cornerRadius: expanded ? 16 : 13, highlighted: meter.airEnabled, style: meter.awakeCardStyle)
+    }
+
     private var readingsContent: some View {
         let display = meter.displayed
-        return VStack(alignment: .leading, spacing: expanded ? 16 : 10) {
-            HStack(alignment: .center, spacing: 12) {
+        return VStack(alignment: .leading, spacing: expanded ? 14 : 10) {
+            airHeroStatusCard
+
+            HStack(alignment: .center, spacing: expanded ? 12 : 8) {
                 SensorGlassSelector(meter: meter, expanded: expanded)
                 Spacer(minLength: 4)
                 if expanded {
                     HistoryRangeSwitcher(selection: $meter.overviewRange, compact: true)
                         .frame(width: 248)
-                    Text(display.detail)
+                    Text(meter.airEnabled ? display.detail : L10n.t("已暂停", "Paused"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -2587,7 +2735,7 @@ struct Panel: View {
                 CircularGlassIconButton(
                     symbol: "arrow.clockwise",
                     helpText: L10n.t("刷新", "Refresh"),
-                    disabled: meter.busy
+                    disabled: meter.busy || !meter.airEnabled
                 ) {
                     Task { await meter.refresh() }
                 }
@@ -2615,6 +2763,7 @@ struct Panel: View {
                     }
                 }
             }
+            .opacity(meter.airEnabled ? 1.0 : 0.62)
         }
     }
 
@@ -2953,6 +3102,21 @@ struct Panel: View {
                 .frame(height: 28)
             }
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.t("常醒与流量材质", "Awake & Traffic Material"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LiquidGlassSegmentedBar(
+                    items: PopoverBackgroundStyle.allCases.map { .init(title: $0.title, value: $0) },
+                    selection: $meter.awakeCardStyle,
+                    controlSize: .large,
+                    distribution: .fillEqually,
+                    roleKind: .tabs
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+            }
+
             SettingsSwitchRow(title: L10n.t("显示菜单栏图标", "Show Menu Bar Icon"), isOn: $meter.showMenuBarIcon)
 
             SettingsSwitchRow(title: L10n.t("在程序坞显示图标", "Show Dock Icon"), isOn: $meter.showDockIcon)
@@ -2974,6 +3138,7 @@ struct Panel: View {
 
             if meter.notchEnabled {
                 SettingsSwitchRow(title: L10n.t("刘海面板投影", "Notch Panel Shadow"), isOn: $meter.notchShadow)
+                SettingsSwitchRow(title: L10n.t("刘海显示实时网速", "Show Live Speed in Notch"), isOn: $meter.notchShowTraffic)
 
                 HStack(spacing: 10) {
                     Text(L10n.t("刘海外观", "Notch Style"))
@@ -3030,7 +3195,7 @@ struct Panel: View {
     }
 
     private static let appVersion: String = {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.23"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1"
     }()
     private static let githubRepoSlug = "W-H-Chen/daikin-air-notch"
     private static let githubRepoURL = URL(string: "https://github.com/W-H-Chen/daikin-air-notch")!
@@ -3314,7 +3479,8 @@ struct Panel: View {
 private final class WindowChromeMetrics: ObservableObject {
     @Published var sideMargin: CGFloat = 19
     @Published var topMargin: CGFloat = 19
-    weak var modeControlView: NSView?
+    @Published var titlebarHeight: CGFloat = 52
+    weak var trailingToolbarView: NSView?
     var accessoryWidthConstraint: NSLayoutConstraint?
 }
 
@@ -3338,6 +3504,7 @@ private struct TrafficLightMetricsReader: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             DispatchQueue.main.async { [weak self] in self?.measure() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in self?.measure() }
         }
 
         override func layout() {
@@ -3355,16 +3522,18 @@ private struct TrafficLightMetricsReader: NSViewRepresentable {
             let winSize = window.frame.size
             let leading = round(closeRect.minX)
             let top = round(winSize.height - closeRect.maxY)
+            let rawTitlebar = round(winSize.height - window.contentLayoutRect.height)
 
             let validSide = (leading >= 8 && leading <= 48) ? leading : metrics.sideMargin
             let validTop = (top >= 8 && top <= 40) ? top : validSide
+            let validTitlebar = (rawTitlebar >= 38 && rawTitlebar <= 80) ? rawTitlebar : metrics.titlebarHeight
 
             // Sync top-right NSToolbarPlatterView outer glass border to match traffic light's left margin
-            if let modeView = metrics.modeControlView,
-               modeView.window === window,
+            if let trailingView = metrics.trailingToolbarView,
+               trailingView.window === window,
                let accWidth = metrics.accessoryWidthConstraint {
-                var platterView: NSView = modeView
-                var cursor: NSView? = modeView
+                var platterView: NSView = trailingView
+                var cursor: NSView? = trailingView
                 while let current = cursor {
                     if String(describing: type(of: current)).contains("Platter") {
                         platterView = current
@@ -3382,7 +3551,9 @@ private struct TrafficLightMetricsReader: NSViewRepresentable {
                 }
             }
 
-            if abs(metrics.sideMargin - validSide) > 0.5 || abs(metrics.topMargin - validTop) > 0.5 {
+            if abs(metrics.sideMargin - validSide) > 0.5
+                || abs(metrics.topMargin - validTop) > 0.5
+                || abs(metrics.titlebarHeight - validTitlebar) > 0.5 {
                 DispatchQueue.main.async { [weak metrics] in
                     guard let metrics else { return }
                     if abs(metrics.sideMargin - validSide) > 0.5 {
@@ -3390,6 +3561,9 @@ private struct TrafficLightMetricsReader: NSViewRepresentable {
                     }
                     if abs(metrics.topMargin - validTop) > 0.5 {
                         metrics.topMargin = validTop
+                    }
+                    if abs(metrics.titlebarHeight - validTitlebar) > 0.5 {
+                        metrics.titlebarHeight = validTitlebar
                     }
                 }
             }
@@ -3408,6 +3582,7 @@ private struct PanelHeightKey: PreferenceKey {
 final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowDelegate {
     private static let titleItemID = NSToolbarItem.Identifier("SkylightTitleItem")
     private static let modeItemID = NSToolbarItem.Identifier("SkylightModeItem")
+    private static let quitItemID = NSToolbarItem.Identifier("SkylightQuitItem")
     private static let savedDashboardSizeKey = "SkylightDashboardContentSize"
     private static let settingsTargetWidth: CGFloat = 584
 
@@ -3415,6 +3590,7 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
     private weak var meter: Meter?
     private let chrome = WindowChromeMetrics()
     private var segmentedControl: NSSegmentedControl?
+    private var quitButton: NSButton?
     private var modeCancellable: AnyCancellable?
     private var themeCancellable: AnyCancellable?
     private var languageCancellable: AnyCancellable?
@@ -3460,6 +3636,7 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
             toolbar.delegate = self
             toolbar.displayMode = .iconOnly
             toolbar.allowsUserCustomization = false
+            toolbar.centeredItemIdentifiers = [Self.modeItemID]
             window.toolbar = toolbar
 
             let trailingAccessory = NSTitlebarAccessoryViewController()
@@ -3483,12 +3660,12 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
             controller = NSWindowController(window: window)
 
             modeCancellable = Publishers.CombineLatest(
-                meter.$editing.removeDuplicates(),
+                meter.$activeTab.removeDuplicates(),
                 meter.$settingsCategory.removeDuplicates()
             )
             .receive(on: RunLoop.main)
-            .sink { [weak self] isEditing, _ in
-                self?.syncToolbarAndWindow(isEditing: isEditing)
+            .sink { [weak self] tab, _ in
+                self?.syncToolbarAndWindow(tab: tab)
             }
 
             themeCancellable = meter.$windowTheme
@@ -3502,19 +3679,23 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
                 .removeDuplicates()
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
-                    self?.segmentedControl?.setLabel(L10n.t("空气数据", "Air Data"), forSegment: 0)
-                    self?.segmentedControl?.setLabel(L10n.t("设置", "Settings"), forSegment: 1)
+                    for tab in AppTab.allCases {
+                        self?.segmentedControl?.setLabel(tab.title, forSegment: tab.rawValue)
+                    }
+                    self?.quitButton?.toolTip = L10n.t("关闭应用", "Quit App")
                 }
         } else {
             controller?.window?.appearance = meter.windowTheme.nsAppearance
-            segmentedControl?.setLabel(L10n.t("空气数据", "Air Data"), forSegment: 0)
-            segmentedControl?.setLabel(L10n.t("设置", "Settings"), forSegment: 1)
-            segmentedControl?.selectedSegment = meter.editing ? 1 : 0
+            for tab in AppTab.allCases {
+                segmentedControl?.setLabel(tab.title, forSegment: tab.rawValue)
+            }
+            quitButton?.toolTip = L10n.t("关闭应用", "Quit App")
+            segmentedControl?.selectedSegment = meter.activeTab.rawValue
         }
         NSApp.activate(ignoringOtherApps: true)
         controller?.showWindow(nil)
         controller?.window?.makeKeyAndOrderFront(nil)
-        if meter.editing {
+        if meter.activeTab == .settings {
             DispatchQueue.main.async { [weak self] in
                 self?.resizeToSettingsContent(animated: false)
             }
@@ -3523,7 +3704,8 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
 
     @objc private func modeSegmentChanged(_ sender: NSSegmentedControl) {
         // Avoid wrapping window-resize mode transition in SwiftUI spring animation
-        meter?.setEditing(sender.selectedSegment == 1, animated: false)
+        let tab = AppTab(rawValue: sender.selectedSegment) ?? .air
+        meter?.setActiveTab(tab, animated: false)
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -3560,12 +3742,15 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
         }
     }
 
-    private func syncToolbarAndWindow(isEditing: Bool) {
-        let targetSegment = isEditing ? 1 : 0
-        if segmentedControl?.selectedSegment != targetSegment {
-            segmentedControl?.selectedSegment = targetSegment
+    private func syncToolbarAndWindow(tab: AppTab) {
+        let isEditing = (tab == .settings)
+        if segmentedControl?.selectedSegment != tab.rawValue {
+            segmentedControl?.selectedSegment = tab.rawValue
         }
         guard let window = controller?.window else { return }
+        if tab != .air, meter?.detail != nil {
+            meter?.detail = nil
+        }
         if isEditing {
             if !wasEditing {
                 let currentContent = window.contentRect(forFrameRect: window.frame).size
@@ -3575,9 +3760,6 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
                 }
             }
             wasEditing = true
-            if meter?.detail != nil {
-                meter?.detail = nil
-            }
             // Relax constraints during frame transition so AppKit never clamps or conflicts
             window.contentMinSize = NSSize(width: 480, height: 180)
             window.contentMaxSize = NSSize(width: 10000, height: 10000)
@@ -3585,7 +3767,7 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
             DispatchQueue.main.async { [weak self] in
                 self?.resizeToSettingsContent(animated: true)
             }
-        } else {
+        } else if wasEditing {
             wasEditing = false
             updateSizeConstraints(for: window, isEditing: false)
             applyContentSize(savedDashboardSize, to: window, lockAfter: false, animated: true)
@@ -3595,9 +3777,8 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
     private func resizeToSettingsContent(animated: Bool) {
         guard let window = controller?.window, meter?.editing == true else { return }
         window.contentView?.layoutSubtreeIfNeeded()
-        let topInset = max(44, window.frame.height - window.contentLayoutRect.height)
-        let panelH = measuredPanelHeight > 80 ? measuredPanelHeight : 300
-        let target = NSSize(width: Self.settingsTargetWidth, height: ceil(panelH + topInset))
+        let panelH = measuredPanelHeight > 80 ? measuredPanelHeight : 360
+        let target = NSSize(width: Self.settingsTargetWidth, height: ceil(panelH))
         applyContentSize(target, to: window, lockAfter: true, animated: animated)
     }
 
@@ -3640,12 +3821,16 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
         }
     }
 
+    @objc private func quitButtonClicked(_ sender: Any?) {
+        NSApp.terminate(nil)
+    }
+
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.titleItemID, .flexibleSpace, Self.modeItemID]
+        [Self.titleItemID, .flexibleSpace, Self.modeItemID, Self.quitItemID]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.titleItemID, .flexibleSpace, Self.modeItemID]
+        [Self.titleItemID, .flexibleSpace, Self.modeItemID, .flexibleSpace, Self.quitItemID]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
@@ -3659,23 +3844,43 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
             item.visibilityPriority = .high
             return item
         }
+        if itemIdentifier == Self.quitItemID {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            let button = NSButton(title: "", target: self, action: #selector(quitButtonClicked(_:)))
+            if let powerIcon = NSImage(systemSymbolName: "power", accessibilityDescription: L10n.t("关闭应用", "Quit App")) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+                button.image = powerIcon.withSymbolConfiguration(cfg) ?? powerIcon
+            }
+            button.imagePosition = .imageOnly
+            button.bezelStyle = .texturedRounded
+            button.controlSize = .large
+            button.toolTip = L10n.t("关闭应用", "Quit App")
+            if #available(macOS 26.0, *) {
+                button.borderShape = .circle
+            }
+            self.quitButton = button
+            self.chrome.trailingToolbarView = button
+            item.view = button
+            item.visibilityPriority = .high
+            return item
+        }
         guard itemIdentifier == Self.modeItemID else { return nil }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        let seg = NSSegmentedControl(labels: [L10n.t("空气数据", "Air Data"), L10n.t("设置", "Settings")], trackingMode: .selectOne,
+        let seg = NSSegmentedControl(labels: AppTab.allCases.map(\.title), trackingMode: .selectOne,
                                      target: self, action: #selector(modeSegmentChanged(_:)))
         seg.controlSize = .large
         seg.segmentDistribution = .fillEqually
-        seg.setWidth(76, forSegment: 0)
-        seg.setWidth(76, forSegment: 1)
+        for tab in AppTab.allCases {
+            seg.setWidth(56, forSegment: tab.rawValue)
+        }
         if #available(macOS 26.0, *) {
             seg.borderShape = .capsule
         }
         if #available(macOS 27.0, *) {
             seg.role = .tabs
         }
-        seg.selectedSegment = (meter?.editing == true) ? 1 : 0
+        seg.selectedSegment = meter?.activeTab.rawValue ?? 0
         self.segmentedControl = seg
-        self.chrome.modeControlView = seg
         item.view = seg
         item.visibilityPriority = .high
         return item
@@ -3697,6 +3902,10 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
             meter.applyDockIconPolicy(keepWindowFocus: false)
             meter.appIcon.applyToApplication(persistBundleIcon: false)
             notch.connect(meter)
+            meter.awake.startMonitoring()
+            if meter.traffic.monitoringEnabled {
+                meter.traffic.startMonitoring()
+            }
         }
     }
 
@@ -3704,11 +3913,7 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
         MenuBarExtra {
             Panel(meter: meter, openMainWindow: { mainWindow.open(meter: meter) })
         } label: {
-            MenuReadingImage(
-                choice: meter.menuReading,
-                display: meter.displayed,
-                showIcon: meter.showMenuBarIcon
-            )
+            MenuBarStatusLabel(meter: meter, awake: meter.awake, traffic: meter.traffic)
         }.menuBarExtraStyle(.window)
     }
 }
@@ -3718,6 +3923,81 @@ struct MetricDetailTarget: Identifiable, Hashable {
     let historyKey: String
     let metric: Int
     var id: Self { self }
+}
+
+private struct ProgressiveEdgeBlurMask: View {
+    let edge: VerticalEdge
+    let height: CGFloat
+
+    var body: some View {
+        let isTop = (edge == .top)
+        ZStack {
+            MaskedBackdropBlurView(isTop: isTop)
+            LinearGradient(
+                stops: isTop
+                    ? [
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.92), location: 0.0),
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.76), location: 0.42),
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.34), location: 0.74),
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.0), location: 1.0)
+                    ]
+                    : [
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.0), location: 0.0),
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.32), location: 0.28),
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.74), location: 0.62),
+                        .init(color: Color(nsColor: .windowBackgroundColor).opacity(0.94), location: 1.0)
+                    ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct MaskedBackdropBlurView: NSViewRepresentable {
+    let isTop: Bool
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .headerView
+        view.blendingMode = .withinWindow
+        view.state = .active
+        view.maskImage = Self.makeGradientMask(isTop: isTop)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.maskImage = Self.makeGradientMask(isTop: isTop)
+    }
+
+    private static func makeGradientMask(isTop: Bool) -> NSImage {
+        let size = NSSize(width: 1, height: 128)
+        let image = NSImage(size: size, flipped: true) { rect in
+            let colors: [NSColor] = isTop
+                ? [
+                    NSColor.black.withAlphaComponent(1.0),
+                    NSColor.black.withAlphaComponent(0.95),
+                    NSColor.black.withAlphaComponent(0.55),
+                    NSColor.black.withAlphaComponent(0.0)
+                ]
+                : [
+                    NSColor.black.withAlphaComponent(0.0),
+                    NSColor.black.withAlphaComponent(0.55),
+                    NSColor.black.withAlphaComponent(0.95),
+                    NSColor.black.withAlphaComponent(1.0)
+                ]
+            let locations: [CGFloat] = isTop ? [0.0, 0.45, 0.78, 1.0] : [0.0, 0.22, 0.55, 1.0]
+            if let gradient = NSGradient(colors: colors, atLocations: locations, colorSpace: .genericRGB) {
+                gradient.draw(from: CGPoint(x: 0, y: 0), to: CGPoint(x: 0, y: rect.height), options: [])
+            }
+            return true
+        }
+        image.resizingMode = .stretch
+        return image
+    }
 }
 
 private struct DashboardWindow: View {
@@ -3732,7 +4012,8 @@ private struct DashboardWindow: View {
                     meter: meter,
                     expanded: true,
                     chromeMargin: chrome.sideMargin,
-                    bottomMargin: chrome.sideMargin
+                    topMargin: chrome.titlebarHeight + 8,
+                    bottomMargin: meter.editing ? chrome.sideMargin : chrome.sideMargin + 26
                 )
                 .background(
                     GeometryReader { geo in
@@ -3745,6 +4026,18 @@ private struct DashboardWindow: View {
             .onPreferenceChange(PanelHeightKey.self) { height in
                 onPanelHeightChange?(height)
             }
+            .ignoresSafeArea(.container, edges: .top)
+
+            // Global progressive blur masks on top & bottom edges
+            VStack(spacing: 0) {
+                ProgressiveEdgeBlurMask(edge: .top, height: chrome.titlebarHeight + 18)
+                Spacer(minLength: 0)
+                if !meter.editing {
+                    ProgressiveEdgeBlurMask(edge: .bottom, height: 42)
+                }
+            }
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
+            .allowsHitTesting(false)
 
             TrafficLightMetricsReader(metrics: chrome)
                 .frame(width: 0, height: 0)

@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 enum MenuReading: String, CaseIterable, Identifiable {
-    case co2, tvoc, particulate, climate
+    case co2, tvoc, particulate, climate, traffic
 
     var id: Self { self }
     var title: String {
@@ -12,6 +12,7 @@ enum MenuReading: String, CaseIterable, Identifiable {
         case .tvoc: return "TVOC"
         case .particulate: return "PM2.5 / PM10"
         case .climate: return L10n.t("温度 / 湿度", "Temp / Humidity")
+        case .traffic: return L10n.t("实时网速", "Live Speed")
         }
     }
 
@@ -21,11 +22,18 @@ enum MenuReading: String, CaseIterable, Identifiable {
         case .tvoc: return [5]
         case .particulate: return [1, 2]
         case .climate: return [3, 4]
+        case .traffic: return []
         }
     }
 
-    func lines(_ display: DeviceDisplay) -> [String] {
-        metrics.map { index in
+    func lines(_ display: DeviceDisplay, trafficDownBps: Double = 0, trafficUpBps: Double = 0) -> [String] {
+        if self == .traffic {
+            return [
+                "↓ " + TrafficFormatter.compactSpeed(trafficDownBps),
+                "↑ " + TrafficFormatter.compactSpeed(trafficUpBps)
+            ]
+        }
+        return metrics.map { index in
             let number = display.readings[index].number
             let value: String
             if let number {
@@ -78,9 +86,10 @@ struct MenuReadingLabel: View {
     var choice: MenuReading
     var display: DeviceDisplay
     var showIcon: Bool = false
+    var linesOverride: [String]? = nil
 
     var body: some View {
-        let lines = choice.lines(display)
+        let lines = linesOverride ?? choice.lines(display)
         HStack(spacing: 4) {
             if showIcon {
                 SkylightMenuBarGlyph()
@@ -93,8 +102,8 @@ struct MenuReadingLabel: View {
                 }
             }
         }
-        .opacity(display.stale ? 0.62 : 1)
-        .accessibilityLabel(lines.joined(separator: "，") + (display.stale ? "，离线" : ""))
+        .opacity((choice != .traffic && display.stale) ? 0.62 : 1)
+        .accessibilityLabel(lines.joined(separator: "，") + ((choice != .traffic && display.stale) ? "，离线" : ""))
     }
 }
 
@@ -253,8 +262,37 @@ struct NotchHover {
 }
 
 private final class NotchPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         frameRect
+    }
+}
+
+private final class NotchClickThroughHostingView<Content: View>: NSHostingView<Content> {
+    var surfaceSize: CGSize = .zero
+    var surfaceXInset: CGFloat = 0
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        let activeRect: CGRect
+        if isFlipped {
+            activeRect = CGRect(x: surfaceXInset, y: 0, width: surfaceSize.width, height: surfaceSize.height)
+        } else {
+            activeRect = CGRect(
+                x: surfaceXInset,
+                y: bounds.height - surfaceSize.height,
+                width: surfaceSize.width,
+                height: surfaceSize.height
+            )
+        }
+        guard activeRect.contains(local) else { return nil }
+        return super.hitTest(point)
     }
 }
 
@@ -286,7 +324,7 @@ final class NotchDisplay: ObservableObject {
             .sink { [weak self] enabled, style in
                 self?.configure(enabled: enabled, style: style)
             }
-        editingSub = meter.$editing.removeDuplicates()
+        editingSub = meter.$activeTab.removeDuplicates()
             .combineLatest(meter.$settingsCategory.removeDuplicates())
             .sink { [weak self] _, _ in
                 Task { @MainActor in self?.syncEditingPreview() }
@@ -305,12 +343,12 @@ final class NotchDisplay: ObservableObject {
     }
 
     private var isSettingsPreviewActive: Bool {
-        guard let meter, meter.editing else { return false }
+        guard let meter, meter.activeTab == .settings else { return false }
         let hasVisibleWindow = NSApp.windows.contains { window in
             window !== panel && window.isVisible && window.canBecomeKey && window.level != .statusBar
         }
         if !hasVisibleWindow {
-            meter.editing = false
+            meter.activeTab = .air
             return false
         }
         return meter.settingsCategory == .appearance
@@ -396,13 +434,17 @@ final class NotchDisplay: ObservableObject {
             panel.hasShadow = false
             panel.hidesOnDeactivate = false
             panel.ignoresMouseEvents = true
-            panel.contentView = NSHostingView(rootView: NotchContent(
-                meter: meter, presentation: presentation, geometry: geometry,
+            let hosting = NotchClickThroughHostingView(rootView: NotchContent(
+                meter: meter, awake: meter.awake, presentation: presentation, geometry: geometry,
                 refractionRegion: refractionRegion
             ))
+            hosting.surfaceXInset = geometry.surface.minX - geometry.window.minX
+            hosting.surfaceSize = geometry.surface.size
+            panel.contentView = hosting
             panel.setFrame(geometry.window, display: false)
             self.panel = panel
         }
+        panel?.ignoresMouseEvents = false
         panel?.orderFrontRegardless()
         if let num = panel?.windowNumber, num > 0 {
             presentation.windowNumber = num
@@ -431,6 +473,7 @@ final class NotchDisplay: ObservableObject {
     }
 
     private func close() {
+        panel?.ignoresMouseEvents = true
         revealTask?.cancel()
         revealTask = nil
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -711,8 +754,64 @@ private struct RefractionTaskKey: Equatable {
     let retryToken: Int
 }
 
+@MainActor
+private final class NotchShoulderHoverState: ObservableObject {
+    @Published var hovering = false
+}
+
+private struct NotchAwakeShoulderButton: View {
+    @ObservedObject var awake: AwakeManager
+    let fallbackAccent: Color
+    @StateObject private var hoverState = NotchShoulderHoverState()
+
+    var body: some View {
+        let active = awake.isActive
+        let ledColor = awake.ledState.color
+        let fgColor: Color = active ? ledColor : (hoverState.hovering ? .white : fallbackAccent.opacity(0.92))
+        let bgColor: Color = active
+            ? ledColor.opacity(hoverState.hovering ? 0.28 : 0.18)
+            : Color.white.opacity(hoverState.hovering ? 0.14 : 0.0)
+        let borderColor: Color = active
+            ? ledColor.opacity(0.45)
+            : Color.white.opacity(hoverState.hovering ? 0.20 : 0.0)
+
+        Button {
+            withAnimation(.easeInOut(duration: 0.16)) {
+                awake.toggle(source: .notch)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(active ? ledColor : Color.white.opacity(hoverState.hovering ? 0.45 : 0.24))
+                    .frame(width: 5.5, height: 5.5)
+                    .shadow(color: active ? ledColor.opacity(0.85) : .clear, radius: 3)
+                Image(systemName: active ? "bolt.fill" : "bolt.slash")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(fgColor)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(bgColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(borderColor, lineWidth: 0.7))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.12)) {
+                hoverState.hovering = hovering
+            }
+        }
+        .help(
+            active
+                ? L10n.t("常醒已开启（点击关闭）", "Awake is On (Click to Turn Off)")
+                : L10n.t("常醒已关闭（点击开启）", "Awake is Off (Click to Turn On)")
+        )
+    }
+}
+
 private struct NotchContent: View {
     @ObservedObject var meter: Meter
+    @ObservedObject var awake: AwakeManager
     @ObservedObject var presentation: NotchPresentation
     let geometry: NotchGeometry
     let refractionRegion: NotchRefractionRegion?
@@ -784,11 +883,8 @@ private struct NotchContent: View {
         let offlineRed = Color(red: 1.0, green: 0.38, blue: 0.36)
         let badgeColor = display.channel == .offline ? offlineRed : onlineGreen
         return HStack(spacing: 0) {
-            Image(systemName: "wind")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(accent)
+            NotchAwakeShoulderButton(awake: awake, fallbackAccent: accent)
                 .frame(maxWidth: .infinity)
-                .accessibilityHidden(true)
             Color.clear.frame(width: geometry.cutout.width)
             Text(display.channel.notchTitle)
                 .font(.system(size: 9, weight: .semibold))
@@ -813,6 +909,25 @@ private struct NotchContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
+                if awake.isActive {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(awake.ledState.color)
+                            .frame(width: 5, height: 5)
+                        Text(awake.compactCountdownLabel ?? L10n.t("常醒", "Awake"))
+                            .font(.system(size: 9, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(awake.ledState.color)
+                    }
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1.5)
+                    .background(awake.ledState.color.opacity(0.16), in: Capsule())
+                    .layoutPriority(1)
+                }
+                if meter.notchShowTraffic {
+                    NotchTrafficTicker(traffic: meter.traffic)
+                        .layoutPriority(1)
+                }
                 if !display.notchTimestampText.isEmpty {
                     Text(display.notchTimestampText)
                         .font(.system(size: 9, weight: .regular))
@@ -851,10 +966,69 @@ private struct NotchContent: View {
     }
 }
 
+private struct NotchTrafficTicker: View {
+    @ObservedObject var traffic: TrafficManager
+
+    var body: some View {
+        if traffic.monitoringEnabled {
+            HStack(spacing: 4) {
+                Text("↓" + TrafficFormatter.compactSpeed(traffic.liveDownloadBps))
+                    .foregroundStyle(Color(red: 0.56, green: 0.78, blue: 1.0))
+                Text("↑" + TrafficFormatter.compactSpeed(traffic.liveUploadBps))
+                    .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.45))
+            }
+            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(.white.opacity(0.10), in: Capsule())
+        }
+    }
+}
+
+struct MenuBarStatusLabel: View {
+    @ObservedObject var meter: Meter
+    @ObservedObject var awake: AwakeManager
+    let traffic: TrafficManager
+
+    var body: some View {
+        if meter.menuReading == .traffic {
+            MenuBarTrafficStatusLabel(meter: meter, awake: awake, traffic: traffic)
+        } else {
+            MenuReadingImage(
+                choice: meter.menuReading,
+                display: meter.displayed,
+                showIcon: meter.showMenuBarIcon,
+                awakeLED: awake.showMenuBarLED ? awake.ledState : nil
+            )
+        }
+    }
+}
+
+private struct MenuBarTrafficStatusLabel: View {
+    @ObservedObject var meter: Meter
+    @ObservedObject var awake: AwakeManager
+    @ObservedObject var traffic: TrafficManager
+
+    var body: some View {
+        MenuReadingImage(
+            choice: .traffic,
+            display: meter.displayed,
+            showIcon: meter.showMenuBarIcon,
+            awakeLED: awake.showMenuBarLED ? awake.ledState : nil,
+            trafficDownBps: traffic.liveDownloadBps,
+            trafficUpBps: traffic.liveUploadBps
+        )
+    }
+}
+
 struct MenuReadingImage: View {
     let choice: MenuReading
     let display: DeviceDisplay
     let showIcon: Bool
+    var awakeLED: AwakeLEDState? = nil
+    var trafficDownBps: Double = 0
+    var trafficUpBps: Double = 0
 
     @MainActor
     private enum Cache {
@@ -862,14 +1036,16 @@ struct MenuReadingImage: View {
             let lines: [String]
             let stale: Bool
             let showIcon: Bool
+            let awakeLED: AwakeLEDState?
         }
         static var key: Key?
         static var image: NSImage?
     }
 
     var body: some View {
-        let lines = choice.lines(display)
-        let currentKey = Cache.Key(lines: lines, stale: display.stale, showIcon: showIcon)
+        let lines = choice.lines(display, trafficDownBps: trafficDownBps, trafficUpBps: trafficUpBps)
+        let isStale = choice == .traffic ? false : display.stale
+        let currentKey = Cache.Key(lines: lines, stale: isStale, showIcon: showIcon, awakeLED: awakeLED)
         Group {
             if let bitmap = cachedBitmap(for: currentKey) {
                 Image(nsImage: bitmap)
@@ -877,20 +1053,81 @@ struct MenuReadingImage: View {
                 Text(lines.joined(separator: " · "))
             }
         }
-        .accessibilityLabel(lines.joined(separator: "，") + (display.stale ? "，离线" : ""))
+        .accessibilityLabel(lines.joined(separator: "，") + (isStale ? "，离线" : ""))
     }
 
     private func cachedBitmap(for key: Cache.Key) -> NSImage? {
         if Cache.key == key, let existing = Cache.image {
             return existing
         }
-        let label = MenuReadingLabel(choice: choice, display: display, showIcon: showIcon)
+        let label = MenuReadingLabel(choice: choice, display: display, showIcon: showIcon, linesOverride: key.lines)
         let renderer = ImageRenderer(content: label.foregroundStyle(.black).fixedSize())
         renderer.scale = 2
-        guard let bitmap = renderer.nsImage else { return nil }
-        bitmap.isTemplate = true
+        guard let baseBitmap = renderer.nsImage else { return nil }
+        baseBitmap.isTemplate = true
+
+        let finalImage: NSImage
+        if let led = key.awakeLED,
+           let baseCG = baseBitmap.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let dotWidth: CGFloat = 10
+            let spacing: CGFloat = 4
+            let totalSize = NSSize(
+                width: ceil(dotWidth + spacing + baseBitmap.size.width),
+                height: max(18, ceil(baseBitmap.size.height))
+            )
+            let composed = NSImage(size: totalSize, flipped: false) { rect in
+                guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+
+                // 1. Draw colored Awake LED dot
+                let dotDiameter: CGFloat = 7.2
+                let dotRect = CGRect(
+                    x: (dotWidth - dotDiameter) * 0.5,
+                    y: (rect.height - dotDiameter) * 0.5,
+                    width: dotDiameter,
+                    height: dotDiameter
+                )
+                let ledNSColor: NSColor
+                switch led {
+                case .off:
+                    ledNSColor = NSColor.labelColor.withAlphaComponent(0.35)
+                case .active:
+                    ledNSColor = NSColor(srgbRed: 0.22, green: 0.82, blue: 0.48, alpha: 1.0)
+                case .warning:
+                    ledNSColor = NSColor(srgbRed: 0.96, green: 0.66, blue: 0.18, alpha: 1.0)
+                case .error:
+                    ledNSColor = NSColor(srgbRed: 0.96, green: 0.34, blue: 0.34, alpha: 1.0)
+                }
+
+                if led != .off {
+                    let haloRect = dotRect.insetBy(dx: -1.3, dy: -1.3)
+                    ctx.setFillColor(ledNSColor.withAlphaComponent(0.30).cgColor)
+                    ctx.fillEllipse(in: haloRect)
+                }
+                ctx.setFillColor(ledNSColor.cgColor)
+                ctx.fillEllipse(in: dotRect)
+
+                // 2. Draw air reading mask filled with current menu bar labelColor (no nested lockFocus)
+                let readingRect = CGRect(
+                    x: dotWidth + spacing,
+                    y: (rect.height - baseBitmap.size.height) * 0.5,
+                    width: baseBitmap.size.width,
+                    height: baseBitmap.size.height
+                )
+                ctx.saveGState()
+                ctx.clip(to: readingRect, mask: baseCG)
+                ctx.setFillColor(NSColor.labelColor.cgColor)
+                ctx.fill(readingRect)
+                ctx.restoreGState()
+                return true
+            }
+            composed.isTemplate = false
+            finalImage = composed
+        } else {
+            finalImage = baseBitmap
+        }
+
         Cache.key = key
-        Cache.image = bitmap
-        return bitmap
+        Cache.image = finalImage
+        return finalImage
     }
 }
