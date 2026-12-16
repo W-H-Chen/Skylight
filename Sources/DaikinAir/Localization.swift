@@ -85,6 +85,10 @@ struct ChangelogRelease: Identifiable {
     }
 
     static let all: [ChangelogRelease] = [
+        ChangelogRelease(version: "v3.4.3", date: "2026-12-16", items: [
+            ChangelogItem(tag: .fixed, zh: "修复关闭「开盖时自动锁屏」后开盖仍锁屏的问题：合盖不休眠期间关闭此开关时，不再触发系统熄屏锁屏，改为合盖关闭内建屏背光并保持不锁屏，开盖直接恢复；开启时开盖立即锁屏。", en: "Fixed lid-open still locking when \"Lock on Lid Open\" is off: dims built-in backlight to 0% without triggering macOS display-off lock when off, and locks immediately on lid open when on."),
+            ChangelogItem(tag: .fixed, zh: "硬件合盖/开盖事件实时同步状态机与背光控制，优化锁屏失败通知权限提示文案。", en: "Hardware clamshell close/open events now directly drive lock and backlight state without polling delay; clarified lock-failure notification warning text.")
+        ]),
         ChangelogRelease(version: "v3.4.2", date: "2026-12-16", items: [
             ChangelogItem(tag: .improved, zh: "无签名 / 临时签名版本全面支持「合盖不休眠」，无需付费 Apple 开发者账号即可一次授权使用并随时移除。", en: "Full Closed-Lid Awake support on unsigned / Ad-hoc builds with one-time authorization and one-click revocation, no paid Apple Developer account required."),
             ChangelogItem(tag: .improved, zh: "受限助手升级安装至 `/Library/PrivilegedHelperTools`（仅接受 4 个固定动作、单用户 `sudoers` + `visudo` 校验 + 每次调用校验 SHA-256 与权限），并自动迁移旧版 `/usr/local/libexec` 助手。", en: "Restricted helper installs to `/Library/PrivilegedHelperTools` with 4 fixed actions, single-user `visudo`-validated `sudoers`, per-call SHA-256/ownership checks, and automatic legacy cleanup."),

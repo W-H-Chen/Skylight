@@ -59,6 +59,8 @@ import ServiceManagement
     for bit in 0...3 {
         precondition(AwakeManager.isCloseEvent(0xe0034100, bits: bit) == (bit & 1 != 0))
         precondition(!AwakeManager.isCloseEvent(0xe0034110, bits: bit))
+        precondition(AwakeManager.clamshellEventState(0xe0034100, bits: bit) == (bit & 1 != 0))
+        precondition(AwakeManager.clamshellEventState(0xe0034110, bits: bit) == nil)
     }
     print("PASS: preselection, real switch bit, rapid reopen, cancellation, power profiles, manual stops, all timers")
 

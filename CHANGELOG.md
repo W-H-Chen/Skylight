@@ -5,6 +5,16 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 
 ---
 
+## [v3.4.3] - 2026-12-16
+
+- 修复关闭「开盖时自动锁屏」后开盖仍锁屏的问题：启用合盖不休眠且关闭「开盖时自动锁屏」时，合盖不再调用 `pmset displaysleepnow`（避免触发 macOS 熄屏即锁屏），改为持有显示唤醒声明并将内建屏背光立即降至 0%，同时在合盖期间维持防锁屏脉冲，开盖即恢复亮屏且不锁屏；开启该开关时开盖立即锁屏。
+- 修复硬件合盖/开盖事件监听漏接：`observeLid()` 与睡前通知现在同步更新合盖状态并实时驱动背光与开盖锁屏，无需等待轮询间隔；优化通知权限提示文案，避免误解为锁屏功能不可用。
+
+- Fixed lid-open still locking when "Lock on Lid Open" is turned off: when Closed-Lid Awake is active and "Lock on Lid Open" is off, Skylight no longer invokes `pmset displaysleepnow` (which triggers macOS display-off locking), instead holding a display-awake assertion, dimming the built-in backlight to 0% while closed, and keeping user-activity pulses alive so reopening restores the screen unlocked; enabling the toggle locks immediately on lid open.
+- Connected hardware clamshell close/open events and pre-sleep notifications directly to `lidTracker`, display dimming, and instant lid-open lock without waiting for polling; clarified the notification-permission warning text.
+
+---
+
 ## [v3.4.2] - 2026-12-16
 
 - 无签名 / 临时签名（Ad-hoc）版本全面恢复「合盖不休眠」支持，无需付费 Apple 开发者账号即可开箱即用。

@@ -1524,6 +1524,11 @@ final class AwakeManager: ObservableObject {
     @Published var lockOnLidOpen: Bool {
         didSet {
             defaults.set(lockOnLidOpen, forKey: Keys.lockOnLidOpen)
+            if isActive {
+                syncIOPMAssertions()
+                syncUserActivityTimer()
+                syncDisplayDimmingAndClosedLid()
+            }
         }
     }
 
@@ -2089,6 +2094,10 @@ final class AwakeManager: ObservableObject {
 
     // MARK: - IOKit Sleep Assertions
 
+    private var shouldKeepDisplayUnlockedWhileClosed: Bool {
+        isActive && closedLidEnabled && helperAuthorized && !stopOnClose && !lockOnLidOpen && mode != .lock
+    }
+
     private func syncIOPMAssertions() {
         guard isActive else {
             releaseIOPMAssertions()
@@ -2108,7 +2117,8 @@ final class AwakeManager: ObservableObject {
             }
         }
 
-        if keepScreenAwakeEnabled {
+        let needDisplayAssertion = keepScreenAwakeEnabled || shouldKeepDisplayUnlockedWhileClosed
+        if needDisplayAssertion {
             if !hasDisplayAssertion {
                 var id: IOPMAssertionID = 0
                 let result = IOPMAssertionCreateWithName(
@@ -2132,7 +2142,7 @@ final class AwakeManager: ObservableObject {
     private func syncUserActivityTimer() {
         userActivityTimer?.invalidate()
         userActivityTimer = nil
-        guard isActive && mode != .system else {
+        guard isActive && (mode != .system || (isLidClosed && shouldKeepDisplayUnlockedWhileClosed)) else {
             releaseActivityPulse()
             return
         }
@@ -2148,8 +2158,12 @@ final class AwakeManager: ObservableObject {
     }
 
     private func declareUserActivityPulse() {
-        guard isActive, mode != .system, !isLidClosed, !lockUnconfirmed,
-              (mode == .bright || CGDisplayIsAsleep(CGMainDisplayID()) == 0),
+        let keepUnlockedClosed = isLidClosed && shouldKeepDisplayUnlockedWhileClosed
+        guard isActive,
+              (mode != .system || keepUnlockedClosed),
+              (!isLidClosed || keepUnlockedClosed),
+              !lockUnconfirmed,
+              (mode == .bright || keepUnlockedClosed || CGDisplayIsAsleep(CGMainDisplayID()) == 0),
               Self.isScreenLocked() == false,
               !(mode == .lock && idleLock.sent) else { return }
         // Resets macOS idle screensaver & automatic lock timers without moving the cursor.
@@ -2199,10 +2213,12 @@ final class AwakeManager: ObservableObject {
         }
 
         let lidClosed = sample ?? Self.readClamshellClosed() ?? isLidClosed
-        if keepScreenAwakeEnabled || (idleDimBuiltInEnabled && !lidClosed) {
+        let keepUnlockedClosed = lidClosed && shouldKeepDisplayUnlockedWhileClosed
+        if keepScreenAwakeEnabled || keepUnlockedClosed || (idleDimBuiltInEnabled && !lidClosed) {
             didRequestDisplaySleepForClosedLid = false
-            if lidClosed && hasDisplayAssertion {
-                // Priority 1: Closed-lid thermal/panel protection immediately dims built-in backlight to 0.
+            if lidClosed && (hasDisplayAssertion || keepUnlockedClosed) {
+                // Closed-lid thermal/panel protection: immediately dim built-in backlight to 0%
+                // without calling pmset displaysleepnow (which would trigger macOS display-off lock).
                 displayDimmer.dim(to: 0.0, animated: false)
                 if isIdleDimmed { isIdleDimmed = false }
             } else if !keepScreenAwakeEnabled && idleDimBuiltInEnabled && !lidClosed {
@@ -2234,7 +2250,8 @@ final class AwakeManager: ObservableObject {
                 didRequestDisplaySleepForClosedLid = false
                 return
             }
-            // When closed with no external display and screen-awake OFF, explicitly sleep display backlight.
+            // Only sleep display backlight on lid close when lockOnLidOpen or idle-lock is desired;
+            // when lockOnLidOpen is OFF, keepUnlockedClosed above dims backlight to 0% without locking.
             guard !stopOnClose, !didRequestDisplaySleepForClosedLid,
                   closedLidEnabled,
                   helperAuthorized,
@@ -2582,8 +2599,31 @@ final class AwakeManager: ObservableObject {
         message == 0xe0034100 && bits & 1 != 0
     }
 
+    nonisolated static func clamshellEventState(_ message: UInt32, bits: Int) -> Bool? {
+        guard message == 0xe0034100 else { return nil }
+        return (bits & 1) != 0
+    }
+
     func receiveLidSample(_ closed: Bool?) {
-        if isActive && stopOnClose && closed == true { setActive(false) }
+        if isActive && stopOnClose && closed == true {
+            setActive(false)
+            return
+        }
+        guard let closed else { return }
+        let opened = lidTracker.opened(on: closed)
+        let changed = isLidClosed != closed
+        if changed {
+            isLidClosed = closed
+        }
+        guard monitoringStarted, isActive else { return }
+        if changed {
+            syncIOPMAssertions()
+            syncUserActivityTimer()
+            syncDisplayDimmingAndClosedLid(sample: closed)
+        }
+        if opened && lockOnLidOpen {
+            requestScreenLock(checkPlayback: false)
+        }
     }
 
     private func observeLid() {
@@ -2592,9 +2632,9 @@ final class AwakeManager: ObservableObject {
         defer { IOObjectRelease(root) }
         guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
         let status = IOServiceAddInterestNotification(port, root, kIOGeneralInterest, { context, _, message, value in
-            guard let context, AwakeManager.isCloseEvent(message, bits: Int(bitPattern: value)) else { return }
+            guard let context, let closed = AwakeManager.clamshellEventState(message, bits: Int(bitPattern: value)) else { return }
             let manager = Unmanaged<AwakeManager>.fromOpaque(context).takeUnretainedValue()
-            MainActor.assumeIsolated { manager.receiveLidSample(true) }
+            MainActor.assumeIsolated { manager.receiveLidSample(closed) }
         }, Unmanaged.passUnretained(self).toOpaque(), &lidNotification)
         guard status == KERN_SUCCESS else { IONotificationPortDestroy(port); return }
         lidPort = port
@@ -2625,8 +2665,15 @@ final class AwakeManager: ObservableObject {
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isActive, self.stopOnClose, Self.readClamshellClosed() == true else { return }
-                self.setActive(false)
+                guard let self, self.isActive else { return }
+                let closed = Self.readClamshellClosed() == true
+                if closed {
+                    self.lidTracker.closed = true
+                    self.isLidClosed = true
+                }
+                if self.stopOnClose && closed {
+                    self.setActive(false)
+                }
             }
         }
         let capsLockKeyCode = UInt16(kVK_CapsLock)
@@ -2817,6 +2864,10 @@ final class AwakeManager: ObservableObject {
         // A missed hardware sample does not mean the lid was opened.
         if let nowClosed = lidState, nowClosed != isLidClosed {
             isLidClosed = nowClosed
+            if isActive {
+                syncIOPMAssertions()
+                syncUserActivityTimer()
+            }
         }
         // Compute effectiveIdle once per tick when needed by dimming or idle-lock.
         let needsIdle = isActive && ((mode == .lock) || (!keepScreenAwakeEnabled && idleDimBuiltInEnabled && !isLidClosed))

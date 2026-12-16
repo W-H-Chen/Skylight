@@ -11,7 +11,7 @@
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![架构](https://img.shields.io/badge/架构-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![版本](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![更新日志](https://img.shields.io/badge/更新日志-v3.4.2-green)](CHANGELOG.md)
+[![更新日志](https://img.shields.io/badge/更新日志-v3.4.3-green)](CHANGELOG.md)
 
 </div>
 
@@ -143,7 +143,7 @@ git clone https://github.com/W-H-Chen/daikin-air-notch.git
 cd daikin-air-notch
 chmod +x build.sh
 ./build.sh
-open "build/Skylight-v3.4.2.app"
+open "build/Skylight-v3.4.3.app"
 ```
 
 默认构建为临时签名，支持普通常醒与合盖关闭。启用特权助手需要有效签名。仅在本机开发时同时设置 `SKYLIGHT_LOCAL_DEVELOPMENT=1` 与 `SKYLIGHT_SIGN_ID="Apple Development:"`，验证时保留同一构建模式。面向分发时取消开发模式，指定 Developer ID Application 并单独完成公证。将签名应用放到稳定的「应用程序」目录后再申请授权。请先退出旧版并确认已恢复睡眠。系统设置中的后台项目需管理员批准。移除授权会注销服务，内嵌助手随应用保留，不会另装常驻可执行文件。

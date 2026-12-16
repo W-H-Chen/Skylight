@@ -688,9 +688,13 @@ struct AwakeDashboardView: View {
                 Spacer()
             }
             lidControls
-            AwakeToggleItem(title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"), isOn: $awake.editing.lockOnLidOpen)
-            if awake.lockAlertsUnavailable && awake.isActive {
-                Text(L10n.t("锁屏提醒不可用，请检查系统通知权限。", "Lock alerts unavailable. Check notification permissions."))
+            AwakeToggleItem(
+                title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"),
+                subtitle: L10n.t("开启后开盖立即锁屏；关闭且启用合盖不休眠时，合盖仅关闭背光并保持不锁屏（仅建议在安全环境关闭）。", "Locks immediately on lid open. When off with Closed-Lid Awake enabled, closing dims backlight without locking (trusted environments only)."),
+                isOn: $awake.editing.lockOnLidOpen
+            )
+            if awake.lockAlertsUnavailable && awake.isActive && (awake.editing.lockOnLidOpen || awake.editing.mode == .lock) {
+                Text(L10n.t("锁屏失败通知未授权（不影响锁屏本身），可在系统设置中允许通知。", "Lock-failure alerts need Notification permission (locking itself still works)."))
                     .font(.caption).foregroundStyle(.orange)
             }
             if awake.lockUnconfirmed {
@@ -1108,9 +1112,13 @@ struct AwakeDashboardView: View {
     private var compactQuickModeCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             lidControls
-            AwakeToggleItem(title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"), isOn: $awake.editing.lockOnLidOpen)
-            if awake.lockAlertsUnavailable && awake.isActive {
-                Text(L10n.t("锁屏提醒不可用，请检查系统通知权限。", "Lock alerts unavailable. Check notification permissions."))
+            AwakeToggleItem(
+                title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"),
+                subtitle: L10n.t("开启后开盖立即锁屏；关闭且启用合盖不休眠时，合盖仅关闭背光并保持不锁屏（仅建议在安全环境关闭）。", "Locks immediately on lid open. When off with Closed-Lid Awake enabled, closing dims backlight without locking (trusted environments only)."),
+                isOn: $awake.editing.lockOnLidOpen
+            )
+            if awake.lockAlertsUnavailable && awake.isActive && (awake.editing.lockOnLidOpen || awake.editing.mode == .lock) {
+                Text(L10n.t("锁屏失败通知未授权（不影响锁屏本身），可在系统设置中允许通知。", "Lock-failure alerts need Notification permission (locking itself still works)."))
                     .font(.caption).foregroundStyle(.orange)
             }
             if awake.lockUnconfirmed {
