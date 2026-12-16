@@ -85,6 +85,10 @@ struct ChangelogRelease: Identifiable {
     }
 
     static let all: [ChangelogRelease] = [
+        ChangelogRelease(version: "v3.4.4", date: "2026-12-16", items: [
+            ChangelogItem(tag: .fixed, zh: "修复观看 Safari 等浏览器网页视频时仍触发空闲调暗的问题：全面识别 Safari/WebKit、Firefox、Chromium 及主流视频播放器的防熄屏声明，同时继续排除纯音频与暂停状态。", en: "Fixed Safari and browser web video still triggering idle dimming by recognizing WebKit, Firefox, Chromium, AVFoundation, and major video player display-sleep assertions while excluding pure audio and paused states."),
+            ChangelogItem(tag: .fixed, zh: "修复「系统默认」开盖期间阻止系统按时关屏的逻辑冲突，并补充关屏后锁屏策略遵循 macOS「锁定屏幕」设置的提示说明。", en: "Fixed System mode blocking macOS display-off delay while open and added a caption explaining that display-off locking follows macOS Lock Screen settings.")
+        ]),
         ChangelogRelease(version: "v3.4.3", date: "2026-12-16", items: [
             ChangelogItem(tag: .fixed, zh: "修复关闭「开盖时自动锁屏」后开盖仍锁屏的问题：合盖不休眠期间关闭此开关时，不再触发系统熄屏锁屏，改为合盖关闭内建屏背光并保持不锁屏，开盖直接恢复；开启时开盖立即锁屏。", en: "Fixed lid-open still locking when \"Lock on Lid Open\" is off: dims built-in backlight to 0% without triggering macOS display-off lock when off, and locks immediately on lid open when on."),
             ChangelogItem(tag: .fixed, zh: "硬件合盖/开盖事件实时同步状态机与背光控制，优化锁屏失败通知权限提示文案。", en: "Hardware clamshell close/open events now directly drive lock and backlight state without polling delay; clarified lock-failure notification warning text.")

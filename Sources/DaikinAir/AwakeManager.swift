@@ -1363,13 +1363,37 @@ final class AwakeManager: ObservableObject {
         var lastVideo: TimeInterval?
         var watching = false
         var nextCheck: TimeInterval = 0
-        static func isVideo(type: String, name: String, process: String) -> Bool {
+        static func isVideo(type: String, name: String, process: String, framework: String = "") -> Bool {
             guard ["PreventUserIdleDisplaySleep", "NoDisplaySleepAssertion"].contains(type) else { return false }
             let label = name.lowercased()
+            let proc = process.lowercased()
+            let fw = framework.lowercased()
             if label.contains("paused") || label.contains("inactive") { return false }
-            if label.contains("audio") && !label.contains("video") { return false }
-            return ["video", "movie playback"].contains(where: label.contains)
-                || ["iina", "vlc", "mpv", "quicktime player", "tv", "infuse"].contains(process.lowercased())
+            if label.contains("audio") && !label.contains("video") && !label.contains("media") { return false }
+            let excludedProcs: Set<String> = [
+                "skylight", "caffeinate", "amphetamine", "keepingyouawake",
+                "caffeine", "capsomnia", "powerd", "windowserver", "loginwindow"
+            ]
+            if excludedProcs.contains(proc) || label.contains("skylight awake") { return false }
+            let videoHints = [
+                "video", "movie", "media", "playback", "webkit", "htmlmediaelement",
+                "wake lock", "fullscreen", "playing", "stream", "avplayer",
+                "avfoundation", "presentation", "slideshow", "screen sharing"
+            ]
+            if videoHints.contains(where: label.contains) { return true }
+            let videoFrameworks = [
+                "com.apple.webcore", "com.apple.webkit", "com.apple.avfoundation",
+                "com.apple.avkit", "com.apple.coremedia", "com.apple.mediatoolbox"
+            ]
+            if videoFrameworks.contains(where: fw.contains) { return true }
+            let videoProcesses = [
+                "safari", "com.apple.webkit.webcontent", "com.apple.webkit.gpu",
+                "google chrome", "microsoft edge", "arc", "brave browser", "firefox", "opera", "vivaldi", "orion",
+                "iina", "vlc", "mpv", "quicktime player", "tv", "infuse", "movist", "movist pro",
+                "elmedia player", "potplayer", "bilibili", "tencentvideo", "iqiyi", "youku", "plex", "kodi",
+                "zoom.us", "facetime", "microsoft teams", "feishu", "lark", "dingtalk"
+            ]
+            return videoProcesses.contains(where: { proc == $0 || proc.hasPrefix($0 + " ") })
         }
         static func playing() -> Bool {
             var result: Unmanaged<CFDictionary>?
@@ -1378,9 +1402,13 @@ final class AwakeManager: ObservableObject {
             for (pid, entries) in rows where pid.int32Value != getpid() {
                 for entry in entries {
                     guard (entry["AssertLevel"] as? NSNumber)?.intValue != 0,
-                          let type = entry["AssertType"] as? String else { continue }
-                    if isVideo(type: type, name: entry["AssertName"] as? String ?? "",
-                               process: entry["Process Name"] as? String ?? "") { return true }
+                          let type = (entry["AssertType"] as? String) ?? (entry["AssertionTrueType"] as? String) else { continue }
+                    let name = [entry["AssertName"] as? String ?? "", entry["HumanReadableReason"] as? String ?? ""]
+                        .filter { !$0.isEmpty }.joined(separator: " ")
+                    let framework = entry["FrameworkBundleID"] as? String ?? ""
+                    if isVideo(type: type, name: name,
+                               process: entry["Process Name"] as? String ?? "",
+                               framework: framework) { return true }
                 }
             }
             return false
@@ -2117,7 +2145,10 @@ final class AwakeManager: ObservableObject {
             }
         }
 
-        let needDisplayAssertion = keepScreenAwakeEnabled || shouldKeepDisplayUnlockedWhileClosed
+        // Respect macOS display sleep while open in .system mode; hold display assertion proactively
+        // only in .bright or .unlocked (with closed-lid unlocked), or once the lid actually closes.
+        let needDisplayAssertion = keepScreenAwakeEnabled
+            || (shouldKeepDisplayUnlockedWhileClosed && (mode == .unlocked || isLidClosed))
         if needDisplayAssertion {
             if !hasDisplayAssertion {
                 var id: IOPMAssertionID = 0

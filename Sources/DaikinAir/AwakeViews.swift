@@ -727,12 +727,17 @@ struct AwakeDashboardView: View {
         .frame(height: 29)
         switch awake.editing.mode {
         case .system:
-            Text([true,false].map { battery in
-                let source = battery ? L10n.t("电池供电", "Battery") : L10n.t("电源供电", "Power adapter")
-                guard let n = awake.sleepMinutes[battery] else { return source + L10n.t(" · 未读取", " · Unavailable") }
-                return source + (n == 0 ? L10n.t(" · 从不自动熄屏", " · Never sleep display") :
-                    L10n.t(" · 空闲 \(n) 分钟后关闭屏幕", " · Display off after \(n) min"))
-            }.joined(separator: "\n"))
+            VStack(alignment: .leading, spacing: 4) {
+                Text([true,false].map { battery in
+                    let source = battery ? L10n.t("电池供电", "Battery") : L10n.t("电源供电", "Power adapter")
+                    guard let n = awake.sleepMinutes[battery] else { return source + L10n.t(" · 未读取", " · Unavailable") }
+                    return source + (n == 0 ? L10n.t(" · 从不自动熄屏", " · Never sleep display") :
+                        L10n.t(" · 空闲 \(n) 分钟后关闭屏幕", " · Display off after \(n) min"))
+                }.joined(separator: "\n"))
+                Text(L10n.t("关屏后是否锁屏遵循 macOS「系统设置 → 锁定屏幕」中的要求输入密码延迟。",
+                            "Whether turning off the display locks the screen follows macOS System Settings → Lock Screen password delay."))
+                    .foregroundStyle(.secondary.opacity(0.85))
+            }
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             .task { await awake.refreshDisplayTimes() }
         case .lock:

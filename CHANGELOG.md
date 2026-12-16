@@ -5,6 +5,16 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 
 ---
 
+## [v3.4.4] - 2026-12-16
+
+- 修复观看 Safari 网页视频时仍触发空闲调暗的问题：扩展 `IOPMCopyAssertionsByProcess` 视频防熄屏检测，准确识别 Safari / WebKit（`WebKit Media Playback`、`HTMLMediaElement`）、Firefox、Chromium 系浏览器、AVFoundation / CoreMedia 及主流视频播放器的 `PreventUserIdleDisplaySleep` 声明，同时继续排除纯音频、暂停状态和常醒工具本身。
+- 修复「系统默认」模式开盖期间提前持有防熄屏声明导致系统关屏时间不生效的冲突：开盖期间严格交由 macOS 管理关屏与锁屏，仅在合盖瞬间切入合盖不锁屏与 0% 背光保护；并在「系统默认」下方补充小字说明「关屏后是否锁屏遵循 macOS 锁定屏幕密码延迟设置」。
+
+- Fixed Safari web video playback still triggering idle dimming: expanded `IOPMCopyAssertionsByProcess` video display-sleep detection to recognize Safari / WebKit (`WebKit Media Playback`, `HTMLMediaElement`), Firefox, Chromium browsers, AVFoundation / CoreMedia, and major video players while still excluding pure audio, paused states, and keep-awake utilities.
+- Fixed `.system` mode holding a display-awake assertion while the lid is open (which blocked macOS's configured display-off delay): `.system` now respects macOS display sleep while open and activates closed-lid backlight-off protection on lid close; added an inline caption explaining that display-off locking follows macOS Lock Screen password delay settings.
+
+---
+
 ## [v3.4.3] - 2026-12-16
 
 - 修复关闭「开盖时自动锁屏」后开盖仍锁屏的问题：启用合盖不休眠且关闭「开盖时自动锁屏」时，合盖不再调用 `pmset displaysleepnow`（避免触发 macOS 熄屏即锁屏），改为持有显示唤醒声明并将内建屏背光立即降至 0%，同时在合盖期间维持防锁屏脉冲，开盖即恢复亮屏且不锁屏；开启该开关时开盖立即锁屏。

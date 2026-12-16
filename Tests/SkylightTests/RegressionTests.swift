@@ -52,9 +52,15 @@ struct RegressionTests {
         typealias Video = AwakeManager.PlaybackIdle
         precondition(Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "Video Wake Lock", process: "Google Chrome"))
         precondition(Video.isVideo(type: "NoDisplaySleepAssertion", name: "playback", process: "IINA"))
+        precondition(Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "WebKit Media Playback", process: "com.apple.WebKit.WebContent"))
+        precondition(Video.isVideo(type: "NoDisplaySleepAssertion", name: "com.apple.WebCore: HTMLMediaElement", process: "com.apple.WebKit.WebContent"))
+        precondition(Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "Display sleep prevention for media playback", process: "firefox"))
+        precondition(Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "Media", process: "Safari", framework: "com.apple.WebCore"))
+        precondition(!Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "WebKit Audio Playback", process: "com.apple.WebKit.WebContent"))
         precondition(!Video.isVideo(type: "PreventUserIdleSystemSleep", name: "Video", process: "Chrome"))
         precondition(!Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "Audio", process: "Music"))
         precondition(!Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "Skylight Awake", process: "Skylight"))
+        precondition(!Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "Prevent Display Sleep", process: "Amphetamine"))
         for timeout in [3, 6, 15, 60, 300, 86400] {
             let lead = min(5, timeout / 3)
             for offset in 0...lead+1 {
