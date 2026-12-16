@@ -4,13 +4,13 @@
 
 # Skylight
 
-**Safe Closed-Lid Keep-Awake · Daikin Air Sensor (LAN / IoTCloud) · Zero-Privilege Traffic Monitor · Optical Liquid Glass Dynamic Notch**
+**Keep Your MacBook Safely Awake with Lid Closed · Daikin Air Sensor (LAN / IoTCloud) · Zero-Privilege Traffic Monitor · Optical Liquid Glass Dynamic Notch**
 
 [简体中文](README.md) | **English**
 
-[![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![Release](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
+[![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/Skylight/releases)
+[![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/Skylight/releases)
+[![Release](https://img.shields.io/github/v/release/W-H-Chen/Skylight?color=orange)](https://github.com/W-H-Chen/Skylight/releases)
 [![Changelog](https://img.shields.io/badge/Changelog-v3.5-green)](CHANGELOG.md)
 
 </div>
@@ -21,7 +21,7 @@
 
 | Core Module | Highlights & Why It Matters |
 | :--- | :--- |
-| **Safe Keep-Awake & Closed-Lid Awake** | Keep builds, downloads, and local servers running with the lid closed — **works out of the box even on unsigned/Ad-hoc builds** (no paid Apple Developer account required) with a hardened restricted helper and independent guard daemon that **automatically restores sleep on crash, 120s hang, or overheating**. Includes separate AC/Battery profiles, **video-playback idle pause**, lid-open lock control, and smooth preview dimming. |
+| **Keep Your MacBook Safely Awake with Lid Closed** | Keep builds, downloads, and local servers running with the lid closed — **works out of the box even on unsigned/Ad-hoc builds** (no paid Apple Developer account required) with a hardened restricted helper and independent guard daemon that **automatically restores sleep on crash, 120s hang, or overheating**. Includes separate AC/Battery profiles, **video-playback idle pause**, lid-open lock control, and smooth preview dimming. |
 | **Daikin Air Sensor (LAN + IoTCloud)** | Designed for Daikin Air Sensors (e.g., `BRY88AB151K` / BRY88 series). Supports **multiple LAN endpoints + multiple IoTCloud MQTT accounts** (China & US nodes) with automatic online source selection, live PM2.5 / PM10 / CO₂ / Temp / Humidity / TVOC cards, and lifetime local SQLite trend charts. |
 | **Zero-Privilege Network Traffic Monitor** | No SIP changes or kernel extensions required. Real-time per-app, per-network, and per-domain traffic accounting with automatic proxy/VPN deduplication, live speed graphs, 7×24 hourly heatmaps, monthly quotas, abnormal upload alerts, and **CSV / JSON export**. |
 | **Optical Liquid Glass Dynamic Notch** | Built for MacBook Notch displays with Metal-accelerated live screen-edge refraction (**Liquid Glass / Gradient / Pure Black**). Hover the notch to reveal live air readings, a non-activating Awake toggle, and a live network speed pill. |
@@ -48,7 +48,7 @@
 
 ## Feature Highlights
 
-### 1. Safe Keep-Awake & Closed-Lid Awake
+### 1. Keep Your MacBook Safely Awake with Lid Closed (Awake Module)
 - **Closed-Lid Operation with Layered Safety Guards**:
   - **Works without a paid Apple Developer account**: Ad-hoc/unsigned builds install a hardened restricted helper at `/Library/PrivilegedHelperTools/local.daikin.air.ha-menu.pmset` (accepting only 4 fixed actions via direct `execve`, no shell, single-user `visudo`-validated `sudoers`, per-call ownership/symlink/SHA-256 checks) paired with an independent `SkylightLid --guard` pipe monitor. Apple-signed builds automatically use macOS native `SMAppService`.
   - **Automatic Crash, Hang & Thermal Rollback**: If the app crashes (`SIGKILL`), stops heartbeating for 120 seconds, or hits critical thermal pressure (or serious pressure while closed), the guard automatically restores macOS sleep. Authorization can be revoked in one click at any time.
@@ -210,13 +210,13 @@ From **v3.0** through **v3.5**, Skylight received major upgrades focused on **cl
 ## Installation & Quick Start
 
 ### Option 1: Download Prebuilt App
-Download the latest Universal release from [GitHub Releases](https://github.com/W-H-Chen/daikin-air-notch/releases), unzip, and move `Skylight.app` to `/Applications`.
+Download the latest Universal release from [GitHub Releases](https://github.com/W-H-Chen/Skylight/releases), unzip, and move `Skylight.app` to `/Applications`.
 
 ### Option 2: Build from Source
 
 ```bash
-git clone https://github.com/W-H-Chen/daikin-air-notch.git
-cd daikin-air-notch
+git clone https://github.com/W-H-Chen/Skylight.git
+cd Skylight
 chmod +x build.sh test.sh verify-build.sh
 
 # Run full regression test suite (isolated, zero host mutation)
@@ -244,7 +244,7 @@ open "build/Skylight-v3.5.app"
 ## Repository Structure
 
 ```text
-daikin-air-notch/
+Skylight/
 ├── Sources/
 │   ├── DaikinAir/          # App source (Air, Awake, Traffic, Dynamic Notch, History Storage UI & engines)
 │   └── Helper/             # SkylightLid daemon/pipe guard & skylight-pmset restricted helper (C)

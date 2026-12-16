@@ -81,7 +81,7 @@ struct ChangelogRelease: Identifiable {
     var id: String { version }
 
     var releaseURL: URL {
-        URL(string: "https://github.com/W-H-Chen/daikin-air-notch/releases/tag/\(version)")!
+        URL(string: "https://github.com/W-H-Chen/Skylight/releases/tag/\(version)")!
     }
 
     static let all: [ChangelogRelease] = [

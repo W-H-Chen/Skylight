@@ -350,7 +350,7 @@ private struct ChangelogModalView: View {
     let onClose: () -> Void
     @ObservedObject private var l10n = L10n.shared
 
-    private static let fullChangelogURL = URL(string: "https://github.com/W-H-Chen/daikin-air-notch/blob/main/CHANGELOG.md")!
+    private static let fullChangelogURL = URL(string: "https://github.com/W-H-Chen/Skylight/blob/main/CHANGELOG.md")!
     private static let changelogOrange = Color(red: 0.94, green: 0.48, blue: 0.12)
 
     var body: some View {

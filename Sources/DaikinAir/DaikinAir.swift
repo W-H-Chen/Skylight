@@ -3741,9 +3741,9 @@ struct Panel: View {
     private static let appVersion: String = {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ChangelogRelease.all.first?.version.dropFirst().description ?? "—"
     }()
-    private static let githubRepoSlug = "W-H-Chen/daikin-air-notch"
-    private static let githubRepoURL = URL(string: "https://github.com/W-H-Chen/daikin-air-notch")!
-    private static let githubReleasesURL = URL(string: "https://github.com/W-H-Chen/daikin-air-notch/releases")!
+    private static let githubRepoSlug = "W-H-Chen/Skylight"
+    private static let githubRepoURL = URL(string: "https://github.com/W-H-Chen/Skylight")!
+    private static let githubReleasesURL = URL(string: "https://github.com/W-H-Chen/Skylight/releases")!
 
     private var otherSettingsPane: some View {
         let _ = meter.language

@@ -4,13 +4,13 @@
 
 # Skylight
 
-**安全合盖不休眠 · 大金空气监测（局域网 / IoTCloud）· 零权限网络流量监控 · 光学液态玻璃灵动刘海**
+**MacBook合盖不休眠，持续安全工作 · 大金空气监测（局域网 / IoTCloud）· 零权限网络流量监控 · 光学液态玻璃灵动刘海**
 
 **简体中文** | [English](README_en.md)
 
-[![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![架构](https://img.shields.io/badge/架构-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![版本](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
+[![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/Skylight/releases)
+[![架构](https://img.shields.io/badge/架构-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/Skylight/releases)
+[![版本](https://img.shields.io/github/v/release/W-H-Chen/Skylight?color=orange)](https://github.com/W-H-Chen/Skylight/releases)
 [![更新日志](https://img.shields.io/badge/更新日志-v3.5-green)](CHANGELOG.md)
 
 </div>
@@ -21,7 +21,7 @@
 
 | 核心模块 | 解决什么问题 / 核心亮点 |
 | :--- | :--- |
-| **常醒与安全合盖不休眠** | 让 MacBook 合盖继续跑编译、下载或本地服务；**无需付费开发者账号**即可启用受限合盖助手，配备 **主程序崩溃 / 120s 卡死 / 高温自动恢复休眠守护**、电源/电池双套独立策略、**观看视频自动暂停空闲计时**、开盖锁屏控制与平滑预览调暗。 |
+| **MacBook合盖不休眠，持续安全工作** | 让 MacBook 合盖继续跑编译、下载或本地服务；**无需付费开发者账号**即可启用受限合盖助手，配备 **主程序崩溃 / 120s 卡死 / 高温自动恢复休眠守护**、电源/电池双套独立策略、**观看视频自动暂停空闲计时**、开盖锁屏控制与平滑预览调暗。 |
 | **大金空气传感器（LAN + IoTCloud）** | 专为大金空气检测仪（如 `BRY88AB151K` / BRY88 系列等）打造，支持 **多局域网直连 + 多账号 IoTCloud MQTT 云端**（中国 / 美国节点）自动优选在线源，实时监测 PM2.5 / PM10 / CO₂ / 温度 / 湿度 / TVOC 并永久归档本地趋势曲线。 |
 | **零权限网络流量监控** | 无需关闭 SIP 或安装内核扩展，秒级按 **应用 / 网络 / 站点域名** 统计流量、自动识别代理去重、实时网速曲线、7×24 热力图、月度配额与异常上传告警，支持 **CSV / JSON 导出**。 |
 | **光学液态玻璃灵动刘海** | 专为 MacBook 刘海屏与顶部状态栏打造，基于 Metal 的实时屏幕边缘折射（液态玻璃 / 渐变 / 纯黑三风格），悬停即可展开实时空气读数、常醒快捷开关与网速微胶囊。 |
@@ -48,7 +48,7 @@
 
 ## 核心功能详解
 
-### 1. 安全可控的「常醒」与合盖不休眠
+### 1. MacBook合盖不休眠，持续安全工作（常醒模块）
 - **合盖持续工作 + 多重安全兜底**：
   - **免付费账号开箱可用**：无签名 / 临时签名版通过安装至 `/Library/PrivilegedHelperTools/local.daikin.air.ha-menu.pmset` 的加固受限助手（仅接受 4 个固定动作、无 Shell 执行、单用户 `visudo` 校验 `sudoers`、每次调用校验属主与 SHA-256）配合 `SkylightLid --guard` 独立管道守护实现合盖不休眠；正式 Apple 签名版自动采用原生 `SMAppService` 后台服务。
   - **防过热与防失控恢复**：主程序异常退出 / `SIGKILL`、120 秒心跳超时、或机身达到危急高温 / 合盖严重高温时，守护进程自动撤销防休眠并恢复系统默认睡眠；支持随时一键移除授权。
@@ -210,13 +210,13 @@
 ## 安装与快速开始
 
 ### 方式一：直接下载预编译版本
-前往 [GitHub Releases](https://github.com/W-H-Chen/daikin-air-notch/releases) 下载最新 Universal 通用版，解压后将 `Skylight.app` 拖入「应用程序（`/Applications`）」即可运行。
+前往 [GitHub Releases](https://github.com/W-H-Chen/Skylight/releases) 下载最新 Universal 通用版，解压后将 `Skylight.app` 拖入「应用程序（`/Applications`）」即可运行。
 
 ### 方式二：从源码本地构建
 
 ```bash
-git clone https://github.com/W-H-Chen/daikin-air-notch.git
-cd daikin-air-notch
+git clone https://github.com/W-H-Chen/Skylight.git
+cd Skylight
 chmod +x build.sh test.sh verify-build.sh
 
 # 运行全套回归测试（零修改宿主系统状态）
@@ -244,7 +244,7 @@ open "build/Skylight-v3.5.app"
 ## 仓库结构
 
 ```text
-daikin-air-notch/
+Skylight/
 ├── Sources/
 │   ├── DaikinAir/          # 主应用源码（空气、常醒、流量、灵动刘海、历史存储 UI 与核心引擎）
 │   └── Helper/             # SkylightLid 后台/管道守护进程与 skylight-pmset 受限助手 (C)
