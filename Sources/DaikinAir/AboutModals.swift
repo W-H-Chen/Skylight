@@ -33,93 +33,112 @@ enum AppTheme: String, CaseIterable, Identifiable {
     }
 }
 
-@MainActor
-private final class ThemeHoverState: ObservableObject {
-    @Published var hovered: AppTheme? = nil
+// Animate the lens itself so a change of NSAppearance cannot restart the transition.
+private struct DaylightLens: View, Animatable {
+    nonisolated var phase: Double
+    nonisolated var animatableData: Double {
+        get { phase }
+        set { phase = newValue }
+    }
+
+    var body: some View {
+        let t = min(1, max(0, phase))
+        let eclipse = pow(sin(.pi * t), 3)
+        let gold = Color(red: 1, green: 0.83, blue: 0.53)
+        ZStack {
+            if #available(macOS 26.0, *) {
+                Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
+            } else {
+                Capsule().fill(.ultraThinMaterial)
+            }
+            Capsule().fill(LinearGradient(colors: [.white.opacity(0.35), .clear, .black.opacity(0.07)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+            Capsule().strokeBorder(LinearGradient(colors: [.white.opacity(0.95), .gray.opacity(0.32), .white.opacity(0.65)],
+                                                    startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1)
+            Image(systemName: "sun.max.fill").rotationEffect(.degrees(90 * t))
+                .opacity(max(0, 1 - 2 * t))
+            Circle().fill(Color.black.opacity(eclipse)).frame(width: 12, height: 12)
+                .overlay(Circle().stroke(gold.opacity(eclipse), lineWidth: 1))
+                .shadow(color: gold.opacity(eclipse), radius: 4)
+            Image(systemName: "moon.fill").rotationEffect(.degrees(-35 * (1 - t)))
+                .opacity(max(0, 2 * t - 1))
+        }
+        .font(.system(size: 14, weight: .medium))
+        .frame(width: 44, height: 30)
+        .shadow(color: .black.opacity(0.20), radius: 3, y: 1)
+        .offset(x: 44 * t)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
 }
 
 struct ThemeSegmentedPicker: View {
     @Binding var selection: AppTheme
-    @StateObject private var hoverState = ThemeHoverState()
-    @ObservedObject private var l10n = L10n.shared
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorScheme) private var scheme
+    @MainActor private final class Motion: ObservableObject { @Published var phase: Double? }
+    @StateObject private var motion = Motion()
+    @GestureState private var isDragging = false
+    private var drag: Double? { isDragging ? motion.phase : nil }
+    private var position: Double { selection == .dark || (selection == .system && scheme == .dark) ? 1 : 0 }
+
+    private func select(_ theme: AppTheme) {
+        motion.phase = nil
+        selection = theme
+    }
+
+    private func option(_ theme: AppTheme) -> some View {
+        Button { select(theme) } label: {
+            Image(systemName: theme.symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(selection == theme ? Color.primary : Color.secondary)
+                .opacity(theme != .system && (drag != nil || (selection != .system && selection == theme)) ? 0 : 1)
+                .frame(width: theme == .system ? 34 : 44, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(theme.title).accessibilityLabel(theme.title)
+        .accessibilityAddTraits(selection == theme ? .isSelected : [])
+    }
 
     var body: some View {
-        let _ = l10n.language
-        HStack(spacing: 2) {
-            ForEach(AppTheme.allCases) { theme in
-                let isSelected = selection == theme
-                let isHovered = hoverState.hovered == theme
-                Button {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        selection = theme
-                    }
-                } label: {
-                    Image(systemName: theme.symbol)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .frame(width: 34, height: 24)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(Color(nsColor: .controlBackgroundColor))
-                                    .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
-                                    .overlay(
-                                        Capsule()
-                                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                                    )
-                            } else if isHovered {
-                                Capsule()
-                                    .fill(Color.primary.opacity(0.05))
-                            }
-                        }
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering in
-                    withAnimation(.easeOut(duration: 0.12)) {
-                        if hovering {
-                            hoverState.hovered = theme
-                        } else if hoverState.hovered == theme {
-                            hoverState.hovered = nil
-                        }
-                    }
-                }
-                .overlay(alignment: .top) {
-                    if isHovered {
-                        Text(theme.title)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(Color(nsColor: .windowBackgroundColor))
-                                    .shadow(color: .black.opacity(0.14), radius: 5, y: 2)
-                            )
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                            )
-                            .fixedSize()
-                            .offset(y: -30)
-                            .allowsHitTesting(false)
-                            .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
-                    }
-                }
-                .zIndex(isHovered ? 30 : 0)
+        HStack(spacing: 8) {
+            option(.system)
+                .background(selection == .system ? Color.accentColor.opacity(0.16) : .clear, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) { option(.light); option(.dark) }
+                DaylightLens(phase: drag ?? position)
+                    .opacity(selection == .system && drag == nil ? 0 : 1)
             }
+            .padding(3)
+            .background(.thinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.7))
+            .contentShape(Capsule())
+            .highPriorityGesture(DragGesture(minimumDistance: 4)
+                .updating($isDragging) { _, state, _ in state = true }
+                .onChanged { motion.phase = min(1, max(0, ($0.location.x - 25) / 44)) }
+                .onEnded { value in
+                    let theme: AppTheme = value.location.x < 47 ? .light : .dark
+                    motion.phase = nil
+                    select(theme)
+                })
         }
-        .padding(3)
-        .background(Color.primary.opacity(0.065), in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.6)
-        )
+        .onChange(of: isDragging) { active in
+            if !active { motion.phase = nil }
+        }
+        .onDisappear { motion.phase = nil }
+        .animation(reduce || drag != nil ? nil : .timingCurve(0.3, 0.04, 0.18, 1, duration: 0.62), value: drag ?? position)
+        .animation(reduce ? nil : .easeInOut(duration: 0.2), value: selection == .system)
     }
 }
 
 private final class ModalWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, event.locationInWindow.y > frame.height - 44 {
+            performDrag(with: event)
+            return
+        }
+        super.sendEvent(event)
+    }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 }
@@ -152,6 +171,10 @@ final class AboutModalController: NSObject, NSWindowDelegate {
                 self?.changelogWindow?.close()
             }
         )
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.cornerRadius = 20
+        window.contentView?.layer?.cornerCurve = .continuous
+        window.contentView?.layer?.masksToBounds = true
         changelogWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.center()
@@ -174,6 +197,10 @@ final class AboutModalController: NSObject, NSWindowDelegate {
                 self?.sponsorWindow?.close()
             }
         )
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.cornerRadius = 20
+        window.contentView?.layer?.cornerCurve = .continuous
+        window.contentView?.layer?.masksToBounds = true
         sponsorWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.center()
@@ -191,6 +218,7 @@ final class AboutModalController: NSObject, NSWindowDelegate {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
+        window.isMovable = true
         window.isMovableByWindowBackground = true
         window.appearance = appearance
         window.level = .floating
@@ -340,6 +368,7 @@ private struct ChangelogModalView: View {
             .padding(.horizontal, 22)
             .padding(.top, 18)
             .padding(.bottom, 12)
+            .overlay(WindowGrip())
         } content: {
             VStack(alignment: .leading, spacing: 20) {
                 ForEach(ChangelogRelease.all) { release in
@@ -413,7 +442,9 @@ private struct ChangelogModalView: View {
             .padding(.bottom, 16)
         }
         .frame(width: 472, height: 476)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.92), in: shape)
+        .background(PanelBackdrop())
+        .overlay { WindowEdges(top: 20, bottom: 16) }
         .clipShape(shape)
         .overlay(
             shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
@@ -425,9 +456,15 @@ private struct SponsorModalView: View {
     let onClose: () -> Void
     @ObservedObject private var l10n = L10n.shared
 
+    @MainActor private static var qrCache: [String: NSImage] = [:]
+
     private func loadQRImage(_ resource: String) -> NSImage? {
+        if let cached = Self.qrCache[resource] {
+            return cached
+        }
         if let url = Bundle.main.url(forResource: resource, withExtension: "jpg"),
            let image = NSImage(contentsOf: url) {
+            Self.qrCache[resource] = image
             return image
         }
         return nil
@@ -448,6 +485,7 @@ private struct SponsorModalView: View {
             .padding(.horizontal, 22)
             .padding(.top, 18)
             .padding(.bottom, 8)
+            .overlay(WindowGrip())
         } content: {
             VStack(alignment: .leading, spacing: 14) {
                 Text(L10n.t(
@@ -491,7 +529,9 @@ private struct SponsorModalView: View {
             .padding(.bottom, 16)
         }
         .frame(width: 468, height: 344)
-        .background(Color(nsColor: .windowBackgroundColor), in: shape)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(0.92), in: shape)
+        .background(PanelBackdrop())
+        .overlay { WindowEdges(top: 20, bottom: 16) }
         .clipShape(shape)
         .overlay(
             shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)

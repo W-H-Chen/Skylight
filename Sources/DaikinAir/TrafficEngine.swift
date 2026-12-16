@@ -173,17 +173,24 @@ protocol TrafficCollectorEngine: AnyObject {
 final class TrafficIconCache {
     static let shared = TrafficIconCache()
     private var cache: [String: NSImage] = [:]
+    private var missing = Set<String>()
 
     func icon(for bundlePath: String, appID: String) -> NSImage? {
         let key = bundlePath.isEmpty ? appID : bundlePath
         if let existing = cache[key] {
             return existing
         }
+        if missing.contains(key) {
+            return nil
+        }
         guard !bundlePath.isEmpty, FileManager.default.fileExists(atPath: bundlePath) else {
+            if missing.count >= 512 { missing.removeAll(keepingCapacity: true) }
+            missing.insert(key)
             return nil
         }
         let img = NSWorkspace.shared.icon(forFile: bundlePath)
         img.size = NSSize(width: 32, height: 32)
+        if cache.count >= 256 { cache.removeAll(keepingCapacity: true) }
         cache[key] = img
         return img
     }
@@ -194,6 +201,7 @@ final class TrafficIconCache {
 private final class ReverseDNSCache: @unchecked Sendable {
     private let lock = NSLock()
     private var cache: [String: String] = [:]
+    private var insertionOrder: [String] = []
     private var pending = Set<String>()
     private let resolveQueue = DispatchQueue(label: "local.skylight.traffic.rdns", qos: .background, attributes: .concurrent)
 
@@ -201,7 +209,7 @@ private final class ReverseDNSCache: @unchecked Sendable {
         lock.lock()
         let cached = cache[ip]
         let alreadyPending = pending.contains(ip)
-        if cached == nil && !alreadyPending && cache.count < 2048 {
+        if cached == nil && !alreadyPending && pending.count < 12 {
             pending.insert(ip)
             lock.unlock()
             resolveAsync(ip: ip)
@@ -221,6 +229,16 @@ private final class ReverseDNSCache: @unchecked Sendable {
             guard let self else { return }
             self.lock.lock()
             self.pending.remove(ip)
+            if self.cache[ip] == nil {
+                if self.cache.count >= 2048 {
+                    let evictCount = min(512, self.insertionOrder.count)
+                    for old in self.insertionOrder.prefix(evictCount) {
+                        self.cache.removeValue(forKey: old)
+                    }
+                    self.insertionOrder.removeFirst(evictCount)
+                }
+                self.insertionOrder.append(ip)
+            }
             self.cache[ip] = resolved
             self.lock.unlock()
         }
@@ -289,6 +307,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
     private let workQueue = DispatchQueue(label: "local.skylight.traffic.collector", qos: .utility)
     private var process: Process?
     private var pipe: Pipe?
+    private var generation = 0
     private var running = false
     private var lineBuffer = Data()
     private var currentFrameLines: [String] = []
@@ -315,7 +334,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
         let isProxy: Bool
         let isLocalDaemon: Bool
     }
-    private var pidCache: [Int32: ResolvedApp] = [:]
+    private var pidCache: [ProcKey: ResolvedApp] = [:]
     private var dynamicProxyPorts = Set<UInt16>()
     private var lastProxyRefresh = Date.distantPast
     private var lastNetworkRefresh = Date.distantPast
@@ -335,8 +354,21 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
         "stash", "loon", "flclash", "nekoray", "clashx", "verge-mihomo",
         "tailscaled", "wireguard", "openvpn", "atrustxtunnel", "cloudflared",
         "privoxy", "tinyproxy", "shadowrocket", "quantumult", "v2rayu", "v2rayn",
-        "clash-verge", "clash-meta", "clashmeta", "dae", "tuic", "naive"
+        "clash-verge", "clash-meta", "clashmeta", "tuic", "naive"
     ]
+    private static let exactProxyNames: Set<String> = ["dae", "daed"]
+
+    static func matchesProxyName(exec: String, fallback: String, app: String) -> Bool {
+        let lowerExec = exec.lowercased()
+        let lowerFallback = fallback.lowercased()
+        let lowerApp = app.lowercased()
+        if exactProxyNames.contains(lowerExec) || exactProxyNames.contains(lowerFallback) || exactProxyNames.contains(lowerApp) {
+            return true
+        }
+        return knownProxyNames.contains { kw in
+            lowerExec.contains(kw) || lowerFallback.contains(kw) || lowerApp.contains(kw)
+        }
+    }
 
     private static let localOnlyDaemons: Set<String> = [
         "mdnsresponder", "usbmuxd", "ampdevicediscoveryagent", "rapportd",
@@ -368,6 +400,14 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
     }
 
     private func teardownNettopLocked() {
+        generation += 1
+        process?.terminationHandler = nil
+        lineBuffer.removeAll()
+        currentFrameLines.removeAll()
+        hasReceivedBaseline = false
+        prevProcTotals.removeAll()
+        prevSocketTotals.removeAll()
+        pidCache.removeAll()
         pipe?.fileHandleForReading.readabilityHandler = nil
         if let p = process, p.isRunning {
             p.terminate()
@@ -380,20 +420,15 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
         guard running else { return }
         teardownNettopLocked()
 
+        let token = generation
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
         // Continuous 1-second CSV frames, numeric (no blocking DNS), exact byte counters
         proc.arguments = ["-L", "0", "-s", "1", "-x", "-n", "-J", "bytes_in,bytes_out"]
 
         let outPipe = Pipe()
-        let errPipe = Pipe()
         proc.standardOutput = outPipe
-        proc.standardError = errPipe
-
-        // Drain stderr silently so it never blocks
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            _ = handle.availableData
-        }
+        proc.standardError = FileHandle.nullDevice
 
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let chunk = handle.availableData
@@ -403,6 +438,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
                 return
             }
             self.workQueue.async {
+                guard self.running, token == self.generation else { return }
                 self.consumeChunk(chunk)
             }
         }
@@ -410,10 +446,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
         proc.terminationHandler = { [weak self] _ in
             guard let self else { return }
             self.workQueue.asyncAfter(deadline: .now() + 2.0) {
-                guard self.running else { return }
-                self.hasReceivedBaseline = false
-                self.prevProcTotals.removeAll()
-                self.prevSocketTotals.removeAll()
+                guard self.running, token == self.generation else { return }
                 self.launchNettop()
             }
         }
@@ -424,27 +457,40 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
             self.pipe = outPipe
         } catch {
             workQueue.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                self?.launchNettop()
+                guard let self, self.running, self.generation == token else { return }
+                self.launchNettop()
             }
         }
     }
 
     private func consumeChunk(_ data: Data) {
+        guard data.count <= 4_194_304 - lineBuffer.count else {
+            lineBuffer.removeAll()
+            currentFrameLines.removeAll()
+            return
+        }
         lineBuffer.append(data)
         let newline: UInt8 = 0x0A
-        while let idx = lineBuffer.firstIndex(of: newline) {
-            let lineData = lineBuffer.subdata(in: lineBuffer.startIndex..<idx)
-            lineBuffer.removeSubrange(lineBuffer.startIndex...idx)
-            guard var line = String(data: lineData, encoding: .utf8) else { continue }
-            if line.hasSuffix("\r") { line.removeLast() }
-            if line.hasPrefix(",bytes_in,bytes_out") {
-                if !currentFrameLines.isEmpty {
-                    processFrame(currentFrameLines)
-                    currentFrameLines.removeAll(keepingCapacity: true)
+        var cursor = lineBuffer.startIndex
+        let end = lineBuffer.endIndex
+        while cursor < end, let idx = lineBuffer[cursor..<end].firstIndex(of: newline) {
+            let lineLen = idx - cursor
+            if lineLen > 0 && lineLen <= 8192,
+               var line = String(data: lineBuffer[cursor..<idx], encoding: .utf8) {
+                if line.hasSuffix("\r") { line.removeLast() }
+                if line.hasPrefix(",bytes_in,bytes_out") {
+                    if !currentFrameLines.isEmpty {
+                        processFrame(currentFrameLines)
+                        currentFrameLines.removeAll(keepingCapacity: true)
+                    }
+                } else if !line.isEmpty && currentFrameLines.count < 65536 {
+                    currentFrameLines.append(line)
                 }
-            } else if !line.isEmpty {
-                currentFrameLines.append(line)
             }
+            cursor = lineBuffer.index(after: idx)
+        }
+        if cursor > lineBuffer.startIndex {
+            lineBuffer.removeSubrange(lineBuffer.startIndex..<cursor)
         }
     }
 
@@ -479,29 +525,35 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
 
         // 1. Parse process blocks and child sockets
         var parsedProcs: [ParsedProcess] = []
-        var activePIDs = Set<Int32>()
+        parsedProcs.reserveCapacity(min(lines.count, 256))
+        var activeKeys = Set<ProcKey>()
+        activeKeys.reserveCapacity(min(lines.count, 256))
+        var currentProcValid = false
 
         for line in lines {
             if isSocketLine(line) {
-                guard !parsedProcs.isEmpty, let sock = parseSocketLine(line) else { continue }
+                guard currentProcValid, !parsedProcs.isEmpty, let sock = parseSocketLine(line) else { continue }
                 parsedProcs[parsedProcs.count - 1].sockets.append(sock)
             } else if let proc = parseProcessHeader(line) {
                 parsedProcs.append(proc)
-                activePIDs.insert(proc.key.pid)
+                activeKeys.insert(proc.key)
+                currentProcValid = true
+            } else {
+                currentProcValid = false
             }
         }
 
-        // Prune dead PIDs from cache periodically
-        if pidCache.count > activePIDs.count + 64 {
-            pidCache = pidCache.filter { activePIDs.contains($0.key) }
+        // Prune dead PIDs from cache
+        if pidCache.count > activeKeys.count + 32 {
+            pidCache = pidCache.filter { activeKeys.contains($0.key) }
         }
 
         // 2. Discover local proxy listening ports owned by proxy processes
         var frameProxyPorts = dynamicProxyPorts
-        var resolvedByPID: [Int32: ResolvedApp] = [:]
+        var resolvedByKey: [ProcKey: ResolvedApp] = [:]
         for proc in parsedProcs {
-            let resolved = resolveApp(pid: proc.key.pid, fallbackName: proc.key.name)
-            resolvedByPID[proc.key.pid] = resolved
+            let resolved = resolveApp(key: proc.key)
+            resolvedByKey[proc.key] = resolved
             if resolved.isProxy {
                 for s in proc.sockets {
                     if isLoopbackHost(s.localHost), s.localPort > 0 {
@@ -514,13 +566,30 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
             }
         }
 
+        // Aggregate duplicate socket descriptors per process before diffing
+        func aggregateSockets(for proc: ParsedProcess) -> [(sKey: String, sample: ParsedSocket, total: CounterPair)] {
+            var order: [String] = []
+            var totals: [String: (sample: ParsedSocket, total: CounterPair)] = [:]
+            for s in proc.sockets {
+                let sKey = "\(proc.key.pid)|\(proc.key.name)|\(s.key)"
+                if var existing = totals[sKey] {
+                    existing.total.rx &+= s.rx
+                    existing.total.tx &+= s.tx
+                    totals[sKey] = existing
+                } else {
+                    order.append(sKey)
+                    totals[sKey] = (s, CounterPair(rx: s.rx, tx: s.tx))
+                }
+            }
+            return order.compactMap { k in totals[k].map { (k, $0.sample, $0.total) } }
+        }
+
         // 3. Baseline frame: store counters without emitting startup spikes
         if !hasReceivedBaseline {
             for proc in parsedProcs {
                 prevProcTotals[proc.key] = CounterPair(rx: proc.rx, tx: proc.tx)
-                for s in proc.sockets {
-                    let sKey = "\(proc.key.pid)|\(s.key)"
-                    prevSocketTotals[sKey] = CounterPair(rx: s.rx, tx: s.tx)
+                for entry in aggregateSockets(for: proc) {
+                    prevSocketTotals[entry.sKey] = entry.total
                 }
             }
             hasReceivedBaseline = true
@@ -556,10 +625,11 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
         for proc in parsedProcs {
             nextProcTotals[proc.key] = CounterPair(rx: proc.rx, tx: proc.tx)
             let prevP = prevProcTotals[proc.key]
-            let procDeltaRx = prevP.map { proc.rx >= $0.rx ? (proc.rx - $0.rx) : 0 } ?? 0
-            let procDeltaTx = prevP.map { proc.tx >= $0.tx ? (proc.tx - $0.tx) : 0 } ?? 0
+            // For brand-new processes appearing after baseline, their cumulative bytes occurred in this interval.
+            let procDeltaRx = prevP.map { proc.rx >= $0.rx ? (proc.rx - $0.rx) : 0 } ?? max(0, proc.rx)
+            let procDeltaTx = prevP.map { proc.tx >= $0.tx ? (proc.tx - $0.tx) : 0 } ?? max(0, proc.tx)
 
-            let resolved = resolvedByPID[proc.key.pid] ?? resolveApp(pid: proc.key.pid, fallbackName: proc.key.name)
+            let resolved = resolvedByKey[proc.key] ?? resolveApp(key: proc.key)
 
             var sockInternetRx: Int64 = 0
             var sockInternetTx: Int64 = 0
@@ -567,21 +637,24 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
             var sockLanTx: Int64 = 0
             var usedProxy = false
 
-            for s in proc.sockets {
-                let sKey = "\(proc.key.pid)|\(s.key)"
-                nextSocketTotals[sKey] = CounterPair(rx: s.rx, tx: s.tx)
-                guard s.rx > 0 || s.tx > 0 else { continue }
+            for entry in aggregateSockets(for: proc) {
+                let sKey = entry.sKey
+                let s = entry.sample
+                let aggRx = entry.total.rx
+                let aggTx = entry.total.tx
+                nextSocketTotals[sKey] = entry.total
+                guard aggRx > 0 || aggTx > 0 else { continue }
 
                 let prevS = prevSocketTotals[sKey]
                 let dRx: Int64
                 let dTx: Int64
                 if let prevS {
-                    dRx = s.rx >= prevS.rx ? (s.rx - prevS.rx) : 0
-                    dTx = s.tx >= prevS.tx ? (s.tx - prevS.tx) : 0
+                    dRx = aggRx >= prevS.rx ? (aggRx - prevS.rx) : 0
+                    dTx = aggTx >= prevS.tx ? (aggTx - prevS.tx) : 0
                 } else {
                     // Brand-new socket opened since last tick
-                    dRx = (procDeltaRx > 0) ? min(s.rx, procDeltaRx) : 0
-                    dTx = (procDeltaTx > 0) ? min(s.tx, procDeltaTx) : 0
+                    dRx = (procDeltaRx > 0) ? min(aggRx, procDeltaRx) : 0
+                    dTx = (procDeltaTx > 0) ? min(aggTx, procDeltaTx) : 0
                 }
                 guard dRx > 0 || dTx > 0 else { continue }
 
@@ -600,7 +673,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
                     usedProxy = true
                     sockInternetRx += dRx
                     sockInternetTx += dTx
-                    let proxyLabel = L10n.t("代理通道", "Proxy Tunnel")
+                    let proxyLabel = "Proxy Tunnel"
                     let hostKey = "\(resolved.appID)|\(proxyLabel)|\(s.remoteHost):\(s.remotePort)"
                     let existing = hostAggs[hostKey]
                     hostAggs[hostKey] = TrafficHostDelta(
@@ -614,7 +687,12 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
                 case .directInternet(let remoteIP):
                     sockInternetRx += dRx
                     sockInternetTx += dTx
-                    let resolvedHost = rdns.hostAndDomain(for: remoteIP)
+                    let resolvedHost: (host: String, domain: String)
+                    if remoteIP.hasPrefix("UDP:") {
+                        resolvedHost = (remoteIP, "UDP")
+                    } else {
+                        resolvedHost = rdns.hostAndDomain(for: remoteIP)
+                    }
                     let hostKey = "\(resolved.appID)|\(resolvedHost.domain)|\(resolvedHost.host)"
                     let existing = hostAggs[hostKey]
                     hostAggs[hostKey] = TrafficHostDelta(
@@ -649,16 +727,24 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
                 }
             }
 
-            // Clamp to avoid over-counting when new socket baseline overlaps
-            if procDeltaRx > 0, (finalInternetRx + finalLanRx) > procDeltaRx * 2 {
-                let scale = Double(procDeltaRx) / Double(finalInternetRx + finalLanRx)
-                finalInternetRx = Int64(Double(finalInternetRx) * scale)
-                finalLanRx = max(0, procDeltaRx - finalInternetRx)
-            }
-            if procDeltaTx > 0, (finalInternetTx + finalLanTx) > procDeltaTx * 2 {
-                let scale = Double(procDeltaTx) / Double(finalInternetTx + finalLanTx)
-                finalInternetTx = Int64(Double(finalInternetTx) * scale)
-                finalLanTx = max(0, procDeltaTx - finalInternetTx)
+            // Clamp against process total delta (including idle procDelta == 0) to prevent phantom socket spikes
+            if prevP != nil {
+                if procDeltaRx == 0 {
+                    finalInternetRx = 0
+                    finalLanRx = 0
+                } else if (finalInternetRx + finalLanRx) > procDeltaRx {
+                    let scale = Double(procDeltaRx) / Double(finalInternetRx + finalLanRx)
+                    finalInternetRx = Int64(Double(finalInternetRx) * scale)
+                    finalLanRx = max(0, procDeltaRx - finalInternetRx)
+                }
+                if procDeltaTx == 0 {
+                    finalInternetTx = 0
+                    finalLanTx = 0
+                } else if (finalInternetTx + finalLanTx) > procDeltaTx {
+                    let scale = Double(procDeltaTx) / Double(finalInternetTx + finalLanTx)
+                    finalInternetTx = Int64(Double(finalInternetTx) * scale)
+                    finalLanTx = max(0, procDeltaTx - finalInternetTx)
+                }
             }
 
             let totalActivity = finalInternetRx + finalInternetTx + finalLanRx + finalLanTx
@@ -715,7 +801,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
             )
         }
 
-        let sortedProcs = activeProcs.sorted { $0.sortScore > $1.sortScore }
+        activeProcs.sort { $0.sortScore > $1.sortScore }
         let frame = TrafficSampleFrame(
             timestamp: now,
             elapsedSeconds: elapsed,
@@ -726,7 +812,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
             lanTxBytes: frameLanTx,
             appDeltas: appDeltas,
             hostDeltas: Array(hostAggs.values),
-            activeProcesses: sortedProcs
+            activeProcesses: activeProcs
         )
         onSample?(frame)
     }
@@ -738,15 +824,17 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
     }
 
     private func parseProcessHeader(_ line: String) -> ParsedProcess? {
-        let parts = line.split(separator: ",", omittingEmptySubsequences: false)
+        // Parse from the right so commas inside process names do not break header parsing.
+        let trimmed = line.hasSuffix(",") ? String(line.dropLast()) : line
+        let parts = trimmed.split(separator: ",", omittingEmptySubsequences: false)
         guard parts.count >= 3 else { return nil }
-        let namePid = String(parts[0])
+        guard let rx = Int64(parts[parts.count - 2]),
+              let tx = Int64(parts[parts.count - 1]) else { return nil }
+        let namePid = parts[0..<(parts.count - 2)].joined(separator: ",")
         guard let dotIdx = namePid.lastIndex(of: ".") else { return nil }
         let pidStr = namePid[namePid.index(after: dotIdx)...]
         guard let pid = Int32(pidStr) else { return nil }
         let name = String(namePid[..<dotIdx])
-        let rx = Int64(parts[1]) ?? 0
-        let tx = Int64(parts[2]) ?? 0
         return ParsedProcess(key: ProcKey(pid: pid, name: name), rx: rx, tx: tx, sockets: [])
     }
 
@@ -849,10 +937,12 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
 
     // MARK: - Process -> App Bundle Resolution
 
-    private func resolveApp(pid: Int32, fallbackName: String) -> ResolvedApp {
-        if let cached = pidCache[pid] {
+    private func resolveApp(key: ProcKey) -> ResolvedApp {
+        if let cached = pidCache[key] {
             return cached
         }
+        let pid = key.pid
+        let fallbackName = key.name
 
         var buf = [CChar](repeating: 0, count: 4096)
         let len = skylight_proc_pidpath(pid, &buf, UInt32(buf.count))
@@ -899,10 +989,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
             }
         }
 
-        let lowerApp = appName.lowercased()
-        let isProxy = Self.knownProxyNames.contains { kw in
-            lowerExec.contains(kw) || lowerFallback.contains(kw) || lowerApp.contains(kw)
-        }
+        let isProxy = Self.matchesProxyName(exec: execName, fallback: fallbackName, app: appName)
         let isLocalDaemon = Self.localOnlyDaemons.contains(lowerExec) || Self.localOnlyDaemons.contains(lowerFallback)
 
         let resolved = ResolvedApp(
@@ -912,7 +999,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
             isProxy: isProxy,
             isLocalDaemon: isLocalDaemon
         )
-        pidCache[pid] = resolved
+        pidCache[key] = resolved
         return resolved
     }
 
@@ -968,7 +1055,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
                     displayName = "Wi-Fi"
                 } else if typeStr == (kSCNetworkInterfaceTypeEthernet as String) {
                     kind = .wired
-                    displayName = localized.isEmpty ? L10n.t("有线网络", "Ethernet") : localized
+                    displayName = localized.isEmpty ? "Ethernet" : localized
                 } else {
                     displayName = localized
                 }
@@ -988,7 +1075,7 @@ final class UserSpaceTrafficCollector: TrafficCollectorEngine, @unchecked Sendab
         let isHotspot = router.hasPrefix("172.20.10.") || router.hasPrefix("192.168.43.") || router.hasPrefix("192.168.137.")
         if isHotspot {
             kind = .hotspot
-            displayName = ssid.isEmpty ? L10n.t("个人热点", "Personal Hotspot") : ssid
+            displayName = ssid.isEmpty ? "Personal Hotspot" : ssid
         } else if !ssid.isEmpty {
             kind = .wifi
             displayName = ssid

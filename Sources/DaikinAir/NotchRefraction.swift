@@ -40,40 +40,40 @@ actor NotchGlassRenderer {
         .cacheIntermediates: false,
         .workingColorSpace: CGColorSpaceCreateDeviceRGB()
     ])
-    private let kernel = CIKernel(source: """
+    private let kernel = (try? CIKernel.kernels(withMetalString: """
         float rayOffset(float slope, float sine, float index, float thickness, float maxShift) {
             float transmittedSine = clamp(sine / index, -0.985, 0.985);
             float transmittedTangent = transmittedSine / sqrt(max(0.001, 1.0 - transmittedSine * transmittedSine));
             return clamp(thickness * (slope - transmittedTangent), -maxShift, maxShift);
         }
 
-        kernel vec4 refractGlass(sampler interiorImg, sampler rimImg, float width, float height,
+        [[stitchable]] float4 refractGlass(coreimage::sampler interiorImg, coreimage::sampler rimImg, float width, float height,
                                  float padding, float shoulder, float radius,
-                                 float darkening, float blurAmount) {
-            vec2 p = destCoord();
-            vec2 fromCenter = p - vec2(width, height) * 0.5;
+                                 float darkening, float blurAmount, coreimage::destination dest) {
+            float2 p = dest.coord();
+            float2 fromCenter = p - float2(width, height) * 0.5;
             float x = fromCenter.x;
             float ax = abs(x);
             float halfInnerW = width * 0.5 - shoulder;
             float fromTop = height - p.y;
 
             // Signed distance inward from the rounded-bottom body.
-            vec2 corner = vec2(ax - (halfInnerW - radius), radius - p.y);
-            vec2 outside = max(corner, vec2(0.0));
+            float2 corner = float2(ax - (halfInnerW - radius), radius - p.y);
+            float2 outside = max(corner, float2(0.0));
             float outLen = length(outside);
             float bodyDepth = radius - outLen - min(max(corner.x, corner.y), 0.0);
-            vec2 interiorDir = (corner.x > corner.y) ? vec2(sign(x), 0.0) : vec2(0.0, -1.0);
-            vec2 bodyDir = (outLen > 0.0001) ? (vec2(outside.x * sign(x), -outside.y) / outLen) : interiorDir;
+            float2 interiorDir = (corner.x > corner.y) ? float2(sign(x), 0.0) : float2(0.0, -1.0);
+            float2 bodyDir = (outLen > 0.0001) ? (float2(outside.x * sign(x), -outside.y) / outLen) : interiorDir;
 
             // C1-continuous concave top-shoulder SDF so top corners form one seamless silhouette.
-            vec2 toShoulder = vec2(width * 0.5 - ax, shoulder - fromTop);
+            float2 toShoulder = float2(width * 0.5 - ax, shoulder - fromTop);
             float scLen = length(toShoulder);
             float shoulderDepth = scLen - shoulder;
-            vec2 shoulderDir = vec2(toShoulder.x * sign(x), -toShoulder.y) / max(0.0001, scLen);
+            float2 shoulderDir = float2(toShoulder.x * sign(x), -toShoulder.y) / max(0.0001, scLen);
             float inShoulder = (fromTop < shoulder && ax > halfInnerW - 44.0) ? 1.0 : 0.0;
 
             float depth = max(0.0, mix(bodyDepth, shoulderDepth, inShoulder));
-            vec2 edgeDir = normalize(mix(bodyDir, shoulderDir, inShoulder));
+            float2 edgeDir = normalize(mix(bodyDir, shoulderDir, inShoulder));
 
             // Smoothly fade edge optics into the top screen bezel.
             float topBezelFade = smoothstep(0.0, max(1.0, shoulder * 1.9), fromTop);
@@ -86,67 +86,85 @@ actor NotchGlassRenderer {
             float uCurved = pow(max(0.0001, u), 1.42);
             float domeSlope = uCurved / sqrt(max(0.065, 1.0 - uCurved * uCurved));
 
-            vec2 broadCurve = (fromCenter / (vec2(width, height) * 0.5)) * vec2(0.05, 0.07) * topBezelFade;
-            vec2 surfaceSlope = broadCurve + edgeDir * domeSlope * mix(0.72, 1.02, lowerWeight);
+            float2 broadCurve = (fromCenter / (float2(width, height) * 0.5)) * float2(0.05, 0.07) * topBezelFade;
+            float2 surfaceSlope = broadCurve + edgeDir * domeSlope * mix(0.72, 1.02, lowerWeight);
             float slope = length(surfaceSlope);
-            vec2 direction = surfaceSlope / max(0.0001, slope);
+            float2 direction = surfaceSlope / max(0.0001, slope);
             float sine = slope / sqrt(1.0 + slope * slope);
 
-            vec2 origin = p + vec2(padding);
+            float2 origin = p + float2(padding);
             float thickness = mix(24.0, 32.0, lowerWeight);
             float maxShift = padding - 3.0;
             float dispersion = mix(0.036, 0.068, lowerWeight) * pow(max(0.0001, u), 1.55);
 
-            vec2 redPos = origin + direction * rayOffset(slope, sine, 1.52 - dispersion, thickness, maxShift);
-            vec2 greenPos = origin + direction * rayOffset(slope, sine, 1.52, thickness, maxShift);
-            vec2 bluePos = origin + direction * rayOffset(slope, sine, 1.52 + dispersion, thickness, maxShift);
+            float2 redPos = origin + direction * rayOffset(slope, sine, 1.52 - dispersion, thickness, maxShift);
+            float2 greenPos = origin + direction * rayOffset(slope, sine, 1.52, thickness, maxShift);
+            float2 bluePos = origin + direction * rayOffset(slope, sine, 1.52 + dispersion, thickness, maxShift);
 
-            vec3 coreDispersed = vec3(
-                sample(interiorImg, samplerTransform(interiorImg, redPos)).r,
-                sample(interiorImg, samplerTransform(interiorImg, greenPos)).g,
-                sample(interiorImg, samplerTransform(interiorImg, bluePos)).b
+            float3 coreDispersed = float3(
+                interiorImg.sample(interiorImg.transform(redPos)).r,
+                interiorImg.sample(interiorImg.transform(greenPos)).g,
+                interiorImg.sample(interiorImg.transform(bluePos)).b
             );
-            vec3 lipDispersed = vec3(
-                sample(rimImg, samplerTransform(rimImg, redPos)).r,
-                sample(rimImg, samplerTransform(rimImg, greenPos)).g,
-                sample(rimImg, samplerTransform(rimImg, bluePos)).b
+            float3 lipDispersed = float3(
+                rimImg.sample(rimImg.transform(redPos)).r,
+                rimImg.sample(rimImg.transform(greenPos)).g,
+                rimImg.sample(rimImg.transform(bluePos)).b
             );
 
             // At 50% blur (Apple Liquid Glass), the outer curved bevel retains glossier refracted detail;
             // at 0% blur it uses light subpixel anti-aliasing on steep rim rays; at 100% both are frosted.
             float lipGloss = mix(0.20, 0.80, smoothstep(0.0, 0.35, blurAmount) * (1.0 - 0.55 * blurAmount));
             float lipBlend = smoothstep(0.32, 0.94, u) * lipGloss;
-            vec3 transmitted = mix(coreDispersed, lipDispersed, lipBlend);
+            float3 transmitted = mix(coreDispersed, lipDispersed, lipBlend);
 
             // Subtle vibrancy boost on chromatic colors only (leaves neutral white/gray 100% unchanged).
-            float luma = dot(transmitted, vec3(0.2126, 0.7152, 0.0722));
-            transmitted = clamp(mix(vec3(luma), transmitted, 1.08 + 0.14 * blurAmount), 0.0, 1.0);
+            float luma = dot(transmitted, float3(0.2126, 0.7152, 0.0722));
+            transmitted = clamp(mix(float3(luma), transmitted, 1.08 + 0.14 * blurAmount), 0.0, 1.0);
 
             // Strictly uniform background darkening across the entire surface (0% = untouched, 100% = solid black).
             // Ensures uniform backgrounds have 100% identical color from center to bottom edge.
-            vec3 color = transmitted * (1.0 - darkening);
+            float3 color = transmitted * (1.0 - darkening);
 
             // Scene-driven 3D Fresnel crystal rim: reflects real surrounding light & color only.
             // Never draws an artificial white plastic outline over dark backgrounds.
-            vec2 envPos = origin + edgeDir * min(11.0, maxShift);
-            vec3 envColor = sample(rimImg, samplerTransform(rimImg, envPos)).rgb;
-            float envLuma = max(luma, dot(envColor, vec3(0.2126, 0.7152, 0.0722)));
+            float2 envPos = origin + edgeDir * min(11.0, maxShift);
+            float3 envColor = rimImg.sample(rimImg.transform(envPos)).rgb;
+            float envLuma = max(luma, dot(envColor, float3(0.2126, 0.7152, 0.0722)));
             float lightPresence = smoothstep(0.08, 0.52, envLuma);
 
-            float diagTopLeft = max(0.0, dot(edgeDir, vec2(-0.74, 0.67)));
-            float diagBottomRight = max(0.0, dot(edgeDir, vec2(0.72, -0.69)));
+            float diagTopLeft = max(0.0, dot(edgeDir, float2(-0.74, 0.67)));
+            float diagBottomRight = max(0.0, dot(edgeDir, float2(0.72, -0.69)));
             float rimLight = 0.18 + 0.44 * diagTopLeft + 0.38 * diagBottomRight;
             float outerSpec = (1.0 - smoothstep(0.0, 1.45, depth)) * topBezelFade;
             float innerDepth = smoothstep(1.2, 2.4, depth) * (1.0 - smoothstep(2.6, 5.2, depth)) * topBezelFade;
 
             color *= (1.0 - 0.035 * innerDepth * lightPresence * (1.0 - darkening));
-            vec3 specColor = clamp(mix(envColor, vec3(envLuma), 0.22) * 1.10, 0.0, 1.0);
+            float3 specColor = clamp(mix(envColor, float3(envLuma), 0.22) * 1.10, 0.0, 1.0);
             float specAlpha = clamp(outerSpec * rimLight * lightPresence * (1.0 - 0.45 * darkening), 0.0, 0.50);
             color = mix(color, specColor, specAlpha);
 
-            return vec4(color, 1.0);
+            return float4(color, 1.0);
         }
-        """)
+        """))?.first
+
+    func pixelSignature(_ image: CGImage) -> UInt64 {
+        guard let data = image.dataProvider?.data else { return 0 }
+        let length = CFDataGetLength(data)
+        guard length > 0, let ptr = CFDataGetBytePtr(data) else { return 0 }
+        // Fast strided FNV-1a 64-bit hash over the pixel buffer off the main actor (no CFData retained).
+        var hash: UInt64 = 14695981039346656037
+        let strideBytes = max(1, length / 4096)
+        var i = 0
+        while i < length {
+            hash ^= UInt64(ptr[i])
+            hash &*= 1099511628211
+            i += strideBytes
+        }
+        hash ^= UInt64(length)
+        hash &*= 1099511628211
+        return hash
+    }
 
     func render(_ background: CGImage, size: CGSize, outputScale: CGFloat,
                 parameters: LiquidGlassParameters) -> CGImage? {
@@ -167,13 +185,15 @@ actor NotchGlassRenderer {
         let interiorImg = interiorSigma > 0.05 ? source.applyingGaussianBlur(sigma: interiorSigma) : source
         let rimImg = source.applyingGaussianBlur(sigma: max(0.45, rimSigma))
 
-        guard let result = kernel?.apply(
+        // Older GPUs without Metal dynamic libraries use a frosted glass fallback.
+        let result = kernel?.apply(
             extent: bounds,
             roiCallback: { _, _ in sampleBounds },
             arguments: [interiorImg, rimImg, size.width, size.height, padding,
                         NotchGeometry.shoulder, NotchGeometry.liquidCorner,
                         clampedDark, clampedBlur]
-        ) else { return nil }
+        ) ?? interiorImg.transformed(by: CGAffineTransform(translationX: -padding, y: -padding))
+            .cropped(to: bounds).applyingFilter("CIExposureAdjust", parameters: ["inputEV": -2 * clampedDark])
         let scaled = result.transformed(by: CGAffineTransform(scaleX: outputScale, y: outputScale))
         return context.createCGImage(scaled, from: scaled.extent)
     }
@@ -189,15 +209,17 @@ final class NotchRefractionFrames: ObservableObject {
     private var lastCapture: CGImage?
     private var currentParameters = LiquidGlassParameters(darkening: 0.70, blur: 0.10)
     private var rerenderGeneration = 0
+    private var rerenderTask: Task<Void, Never>?
 
     func updateParameters(_ parameters: LiquidGlassParameters, region: NotchRefractionRegion?) {
         guard parameters != currentParameters else { return }
         currentParameters = parameters
         guard let capture = lastCapture, let region else { return }
+        rerenderTask?.cancel()
         rerenderGeneration += 1
         let ticket = rerenderGeneration
         let activeGen = generation
-        Task {
+        rerenderTask = Task {
             let rendered = await renderer.render(capture, size: region.surface.size,
                                                  outputScale: region.scale, parameters: parameters)
             guard !Task.isCancelled, activeGen == self.generation, ticket == self.rerenderGeneration else { return }
@@ -243,22 +265,47 @@ final class NotchRefractionFrames: ObservableObject {
             configuration.height = Int((region.sourceRect.height * region.scale).rounded(.up))
             configuration.showsCursor = false
             configuration.capturesAudio = false
+            var identical = 0
+            var lastSignature: UInt64?
+            var consecutiveErrors = 0
             while !Task.isCancelled, current == generation {
-                let capture = try await SCScreenshotManager.captureImage(contentFilter: filter,
+                let capture: CGImage
+                do {
+                    capture = try await SCScreenshotManager.captureImage(contentFilter: filter,
                                                                          configuration: configuration)
+                    consecutiveErrors = 0
+                } catch {
+                    if Task.isCancelled || current != generation { return }
+                    consecutiveErrors += 1
+                    if !CGPreflightScreenCaptureAccess() || consecutiveErrors >= 3 {
+                        throw error
+                    }
+                    try await Task.sleep(for: .milliseconds(500))
+                    continue
+                }
                 guard !Task.isCancelled, current == generation else { return }
+                let sig = await renderer.pixelSignature(capture)
+                guard !Task.isCancelled, current == generation else { return }
+                if let lastSignature, sig == lastSignature, sig != 0, picture != nil {
+                    identical = min(identical + 1, 6)
+                    try await Task.sleep(for: .milliseconds(identical >= 3 ? 320 : 120))
+                    continue
+                }
+                identical = 0
+                lastSignature = sig
                 lastCapture = capture
                 let params = currentParameters
                 let rendered = await renderer.render(capture, size: region.surface.size,
                                                      outputScale: region.scale, parameters: params)
                 guard !Task.isCancelled, current == generation else { return }
                 picture = rendered
-                try await Task.sleep(for: .milliseconds(60))
+                let saving = ProcessInfo.processInfo.isLowPowerModeEnabled
+                try await Task.sleep(for: .milliseconds(saving ? 160 : 80))
             }
         } catch {
-            if current == generation {
-                picture = nil
+            if current == generation && !Task.isCancelled {
                 lastCapture = nil
+                picture = nil
                 captureBlocked = true
             }
         }

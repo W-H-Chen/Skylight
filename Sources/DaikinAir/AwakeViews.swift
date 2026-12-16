@@ -246,6 +246,7 @@ private struct AwakeToggleItem: View {
 
 @MainActor
 private final class AwakeViewState: ObservableObject {
+    let ownerID = UUID()
     @Published var customMinutesDraft: String = ""
     @Published var showPopoverAdvanced = false
 }
@@ -346,18 +347,36 @@ struct AwakeDashboardView: View {
         let _ = l10n.language
         VStack(alignment: .leading, spacing: expanded ? 14 : 10) {
             heroStatusCard
+            LiquidGlassSegmentedBar(items: [
+                .init(title: L10n.t("使用电源供电时", "Power Adapter"), value: false),
+                .init(title: L10n.t("使用电池供电时", "Battery"), value: true)
+            ], selection: $awake.editingBattery, roleKind: .valueSelection)
+            .frame(height: 30)
+            .onChange(of: awake.editingBattery) { _ in
+                ui.customMinutesDraft = String(awake.editing.customMinutes)
+            }
+            .onChange(of: awake.editing.customMinutes) { newValue in
+                let text = String(newValue)
+                if ui.customMinutesDraft != text {
+                    ui.customMinutesDraft = text
+                }
+            }
+            if awake.editingBattery != awake.battery {
+                Text(L10n.t("正在编辑备用配置，切换供电后生效。", "Editing the inactive profile. Applies on power change."))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
 
             if expanded {
                 HStack(alignment: .top, spacing: 14) {
                     VStack(alignment: .leading, spacing: 14) {
                         timerCard
+                        systemBehaviorCard
                         shortcutCard
                     }
                     .frame(maxWidth: .infinity, alignment: .top)
 
                     VStack(alignment: .leading, spacing: 14) {
                         sleepAndScreenCard
-                        systemBehaviorCard
                     }
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
@@ -368,12 +387,14 @@ struct AwakeDashboardView: View {
             }
         }
         .onAppear {
-            ui.customMinutesDraft = String(awake.customMinutes)
+            awake.registerDashboardAppeared()
+            ui.customMinutesDraft = String(awake.editing.customMinutes)
             awake.refreshAccessibilityStatus()
+            awake.refreshLockAlertStatus()
             Task { await awake.refreshHelperStatus() }
         }
         .onDisappear {
-            awake.stopRecordingHotkey()
+            awake.registerDashboardDisappeared(owner: ui.ownerID)
         }
     }
 
@@ -383,7 +404,13 @@ struct AwakeDashboardView: View {
         let statusTint = awake.ledState.color
         return VStack(alignment: .leading, spacing: expanded ? 12 : 9) {
             HStack(alignment: .center, spacing: expanded ? 14 : 10) {
-                AwakeLEDDot(state: awake.ledState, size: expanded ? 12 : 10)
+                let powerLabel = awake.battery ? L10n.t("电池供电", "Battery") : L10n.t("电源供电", "Power Adapter")
+                Image(systemName: awake.battery ? "battery.100" : "powerplug.fill")
+                    .font(.system(size: expanded ? 17 : 14, weight: .semibold))
+                    .foregroundStyle(awake.isActive ? activeGreen : Color.secondary)
+                    .frame(width: expanded ? 26 : 21)
+                    .help(powerLabel)
+                    .accessibilityLabel(powerLabel)
 
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
@@ -416,7 +443,7 @@ struct AwakeDashboardView: View {
                             .font(.system(size: 24, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .foregroundStyle(awake.isActive ? .primary : .secondary)
-                        Text(awake.remainingSeconds == nil
+                        Text(awake.stopOnClose ? L10n.t("触发后关闭", "Stop on close") : awake.remainingSeconds == nil
                              ? L10n.t("持续防睡眠", "Until turned off")
                              : L10n.t("剩余时间", "Remaining"))
                             .font(.caption2)
@@ -444,22 +471,9 @@ struct AwakeDashboardView: View {
                 }
             }
 
-            if awake.closedLidEnabled && !awake.helperAuthorized {
-                inlineNoticeStrip(
-                    color: warningAmber,
-                    symbol: "lock.shield",
-                    text: L10n.t(
-                        "合盖不休眠需一次管理员授权安装受限助手，授权后即可免密无感切换。",
-                        "Closed-lid keep-awake requires a one-time admin authorization for the scoped helper."
-                    ),
-                    buttonTitle: L10n.t("一键授权", "Authorize"),
-                    loading: awake.helperBusy
-                ) {
-                    awake.installClosedLidHelper()
-                }
-            }
-
-            if awake.isCapsLockTriggerActive && awake.preventUppercaseEnabled && !awake.accessibilityGranted {
+            let needsAccessibility = (awake.isCapsLockTriggerActive && awake.preventUppercaseEnabled)
+                || (awake.editing.shortcutTriggerEnabled && awake.editing.shortcutMode == .capsLock && awake.editing.preventUppercaseEnabled)
+            if needsAccessibility && !awake.accessibilityGranted {
                 inlineNoticeStrip(
                     color: errorRed,
                     symbol: "hand.raised.fill",
@@ -547,17 +561,30 @@ struct AwakeDashboardView: View {
                 Text(L10n.t("定时关闭", "Auto-Off Timer"))
                     .font(expanded ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
                 Spacer()
-                Text(awake.timerPreset == .off
-                     ? L10n.t("不限时长 ∞", "Unlimited ∞")
-                     : awake.formattedCountdown)
+                let isEditingActiveProfile = awake.editingBattery == awake.battery
+                let timerReadout: String = {
+                    if isEditingActiveProfile && awake.stopOnClose {
+                        return L10n.t("本次合盖", "Next Close")
+                    }
+                    if awake.editing.timerPreset == .off {
+                        return L10n.t("不限时长 ∞", "Unlimited ∞")
+                    }
+                    if isEditingActiveProfile {
+                        return awake.formattedCountdown
+                    }
+                    return awake.editing.timerPreset == .custom
+                        ? "\(awake.editing.customMinutes)m"
+                        : awake.editing.timerPreset.title
+                }()
+                Text(timerReadout)
                     .font(.system(size: expanded ? 12.5 : 11.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(awake.isActive ? activeGreen : .secondary)
+                    .foregroundStyle(isEditingActiveProfile && awake.isActive ? activeGreen : .secondary)
             }
 
             if expanded {
-                Text(L10n.t("设定时间结束后，将自动关闭常醒并恢复正常休眠（合盖状态会自动休眠）。",
-                            "Automatically turns off Awake when the timer ends and sleeps if lid is closed."))
+                Text(L10n.t("设定时间结束后，将自动关闭常醒并恢复正常休眠，由系统决定是否休眠。",
+                            "Automatically turns off Awake when the timer ends and lets macOS manage sleep."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -566,20 +593,20 @@ struct AwakeDashboardView: View {
                 ForEach(presets) { preset in
                     AwakeTimerPillButton(
                         title: preset.title,
-                        isSelected: awake.timerPreset == preset,
+                        isSelected: !(awake.editingBattery == awake.battery && awake.stopOnClose) && awake.editing.timerPreset == preset,
                         compact: !expanded
                     ) {
                         withAnimation(.easeOut(duration: 0.14)) {
-                            awake.timerPreset = preset
+                            awake.selectTimer(preset)
                             if preset == .custom {
-                                ui.customMinutesDraft = String(awake.customMinutes)
+                                ui.customMinutesDraft = String(awake.editing.customMinutes)
                             }
                         }
                     }
                 }
             }
 
-            if awake.timerPreset == .custom {
+            if awake.editing.timerPreset == .custom && !(awake.editingBattery == awake.battery && awake.stopOnClose) {
                 HStack(spacing: 8) {
                     Text(L10n.t("自定义时长", "Custom Duration"))
                         .font(.caption)
@@ -599,22 +626,78 @@ struct AwakeDashboardView: View {
                 }
                 .padding(.top, 2)
             }
+            AwakeTimerPillButton(title: L10n.t("合盖关闭常醒，恢复系统默认睡眠", "Stop Awake on Lid Close, Restore System Sleep"),
+                                 isSelected: awake.stopOnClose, compact: !expanded) {
+                awake.toggleLidTimer()
+            }.frame(maxWidth: .infinity)
         }
         .padding(expanded ? 15 : 12)
         .awakeCardSurface(cornerRadius: expanded ? 16 : 12, style: cardStyle)
     }
 
     private func commitCustomMinutes() {
-        let trimmed = ui.customMinutesDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let mins = Int(trimmed), mins > 0 {
-            awake.customMinutes = min(1440, mins)
-            ui.customMinutesDraft = String(awake.customMinutes)
+        let filtered = ui.customMinutesDraft.filter { $0.isASCII && $0.isNumber }
+        if let mins = Int(filtered), mins > 0 {
+            awake.editing.customMinutes = min(1440, mins)
+            ui.customMinutesDraft = String(awake.editing.customMinutes)
         } else {
-            ui.customMinutesDraft = String(awake.customMinutes)
+            ui.customMinutesDraft = String(awake.editing.customMinutes)
         }
     }
 
     // MARK: - Sleep & Screen Card (Expanded)
+
+    @ViewBuilder private var lidControls: some View {
+        let legacy = awake.authorization == .legacy
+        let pending = awake.authorization == .pending
+        let signed = LidAuthorization.identity != nil
+        AwakeToggleItem(
+            title: L10n.t("合盖不休眠", "Closed-Lid Awake"),
+            badgeText: awake.stopOnClose ? nil
+                : (awake.helperAuthorized ? L10n.t("已授权", "Authorized")
+                   : (signed ? L10n.t("未授权", "Unauthorized") : L10n.t("未签名", "Unsigned"))),
+            badgeColor: awake.helperAuthorized ? activeGreen : warningAmber,
+            isOn: Binding(get: { !awake.stopOnClose && awake.helperAuthorized && awake.editing.closedLidEnabled },
+                          set: { if !awake.stopOnClose && awake.helperAuthorized { awake.editing.closedLidEnabled = $0 } })
+        )
+        .disabled(awake.stopOnClose || awake.helperBusy || !awake.helperAuthorized)
+        .opacity((awake.stopOnClose || !awake.helperAuthorized) ? 0.55 : 1)
+        if !awake.stopOnClose && !awake.helperAuthorized {
+            if !signed && !legacy {
+                HStack(spacing: 7) {
+                    Image(systemName: "lock.slash")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(warningAmber)
+                    Text(L10n.t("临时签名版本无法启用合盖助手，普通常醒仍可正常使用。",
+                                "Ad-hoc builds cannot enable the lid helper. Regular Awake remains available."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(warningAmber.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                inlineNoticeStrip(
+                    color: warningAmber, symbol: "lock.shield",
+                    text: legacy ? L10n.t("检测到旧版授权，请更新授权以继续使用。", "Update legacy access to continue.")
+                        : pending ? L10n.t("请在系统设置中允许后台服务。", "Allow the background service in System Settings.")
+                        : L10n.t("合盖不休眠需要系统授权\n授权一次即可使用，可随时移除。", "Closed-lid mode needs system access.\nAuthorize once, revoke anytime."),
+                    buttonTitle: legacy ? L10n.t("更新授权", "Update") : pending ? L10n.t("系统设置", "Settings") : L10n.t("授权", "Authorize"),
+                    loading: awake.helperBusy
+                ) { awake.installClosedLidHelper() }
+            }
+        }
+        if !awake.authorizationError.isEmpty {
+            Text(awake.authorizationError).font(.caption).foregroundStyle(errorRed)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if awake.helperInstalled {
+            Button(L10n.t("移除授权", "Revoke")) { awake.uninstallClosedLidHelper() }
+                .buttonStyle(.link).font(.caption).disabled(awake.helperBusy)
+        }
+    }
 
     private var sleepAndScreenCard: some View {
         VStack(alignment: .leading, spacing: 11) {
@@ -622,28 +705,17 @@ struct AwakeDashboardView: View {
                 Text(L10n.t("休眠与屏幕控制", "Sleep & Screen"))
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                if awake.helperAuthorized {
-                    Button(L10n.t("移除授权", "Revoke")) {
-                        awake.uninstallClosedLidHelper()
-                    }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .disabled(awake.helperBusy)
-                }
             }
-
-            AwakeToggleItem(
-                title: L10n.t("合盖不休眠", "Keep Awake with Lid Closed"),
-                subtitle: L10n.t(
-                    "无外接显示器合盖时仍保持运行（未开屏幕保护时会自动熄屏防发烫）；退出应用自动恢复正常休眠。",
-                    "Keeps Mac running with lid closed without an external display; automatically sleeps backlight and restores normal sleep on quit."
-                ),
-                badgeText: awake.helperAuthorized
-                    ? L10n.t("已授权", "Authorized")
-                    : L10n.t("需授权", "Auth Needed"),
-                badgeColor: awake.helperAuthorized ? activeGreen : warningAmber,
-                isOn: $awake.closedLidEnabled
-            )
+            lidControls
+            AwakeToggleItem(title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"), isOn: $awake.editing.lockOnLidOpen)
+            if awake.lockAlertsUnavailable && awake.isActive {
+                Text(L10n.t("锁屏提醒不可用，请检查系统通知权限。", "Lock alerts unavailable. Check notification permissions."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if awake.lockUnconfirmed {
+                Text(L10n.t("未能确认锁屏，请按 ⌃⌘Q 手动锁定。", "Lock unconfirmed. Press ⌃⌘Q to lock."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
 
             Divider().opacity(0.42)
 
@@ -655,39 +727,78 @@ struct AwakeDashboardView: View {
 
     @ViewBuilder
     private func keepScreenAwakeSection(compact: Bool) -> some View {
-        let screenBinding = Binding<Bool>(
-            get: { awake.keepScreenAwakeEnabled },
-            set: { newValue in
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    awake.keepScreenAwakeEnabled = newValue
-                }
-            }
-        )
         let idleDimBinding = Binding<Bool>(
-            get: { awake.idleDimBuiltInEnabled },
+            get: { awake.editing.idleDimBuiltInEnabled && awake.editing.mode != .bright },
             set: { newValue in
                 withAnimation(.easeInOut(duration: 0.18)) {
-                    awake.idleDimBuiltInEnabled = newValue
+                    awake.editing.idleDimBuiltInEnabled = newValue
                 }
             }
         )
 
-        AwakeToggleItem(
-            title: L10n.t("保持不熄屏、不锁屏", "Keep Screen Awake & Unlocked"),
-            subtitle: compact ? nil : L10n.t(
-                "常醒开启时阻止显示器熄灭与超时自动锁屏；合盖时自动将内建屏亮度降至最低并在开盖后恢复。",
-                "Prevents display sleep and idle auto-lock while Awake is on; auto-dims built-in panel when closed."
-            ),
-            isOn: screenBinding
-        )
-
-        if awake.keepScreenAwakeEnabled {
-            VStack(alignment: .leading, spacing: compact ? 8 : 10) {
+        LiquidGlassSegmentedBar(items: AwakeManager.ScreenMode.allCases.map {
+            .init(title: $0.title, value: $0)
+        }, selection: $awake.editing.mode, controlSize: .small, distribution: .fillProportionally, roleKind: .valueSelection)
+        .frame(height: 29)
+        switch awake.editing.mode {
+        case .system:
+            Text([true,false].map { battery in
+                let source = battery ? L10n.t("电池供电", "Battery") : L10n.t("电源供电", "Power adapter")
+                guard let n = awake.sleepMinutes[battery] else { return source + L10n.t(" · 未读取", " · Unavailable") }
+                return source + (n == 0 ? L10n.t(" · 从不自动熄屏", " · Never sleep display") :
+                    L10n.t(" · 空闲 \(n) 分钟后关闭屏幕", " · Display off after \(n) min"))
+            }.joined(separator: "\n"))
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .task { await awake.refreshDisplayTimes() }
+        case .lock:
+                        HStack(spacing: 8) {
+                            Text(L10n.t("空闲后锁屏", "Lock After"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            TextField("5", text: Binding(get: { awake.editing.lockText }, set: { awake.editing.lockText = String($0.filter { $0.isASCII && $0.isNumber }.prefix(5)) }))
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 56)
+                                .multilineTextAlignment(.trailing)
+                            LiquidGlassMenuDropdown(
+                                title: awake.editing.lockUnit.title,
+                                fontSize: 12.5,
+                                minWidth: 46,
+                                horizontalPadding: 8
+                            ) {
+                                ForEach(AwakeIdleTimeUnit.allCases) { unit in
+                                    Button {
+                                        awake.editing.lockUnit = unit
+                                    } label: {
+                                        if awake.editing.lockUnit == unit {
+                                            Label(unit.title, systemImage: "checkmark")
+                                        } else {
+                                            Text(unit.title)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+            Text(L10n.t("实际空闲 \(awake.editing.delay) 秒后请求锁屏，最长 24 小时。系统策略可能提前锁屏。", "Lock requested after \(awake.editing.delay) idle seconds, up to 24 hours. System policy can lock earlier.")).font(.caption).foregroundStyle(.secondary)
+        case .unlocked:
+            Text(L10n.t("暂缓自动锁屏，仍可手动锁屏和调暗内建屏。", "Pause idle locking. Manual lock and dimming remain available.")).font(.caption).foregroundStyle(.secondary)
+        case .bright:
+            Text(L10n.t("保持亮屏期间暂停空闲调暗。", "Idle dimming is paused.")).font(.caption).foregroundStyle(.secondary)
+        }
+        if awake.editing.mode == .lock || (awake.editing.mode != .bright && awake.editing.idleDimBuiltInEnabled) {
+            AwakeToggleItem(
+                title: L10n.t("观看视频时暂停空闲计时", "Pause Idle Timer During Video"),
+                subtitle: L10n.t("识别到视频防熄屏请求时暂停调暗和定时锁屏。无人观看时继续播放也会延后锁屏。", "Video display requests pause dimming and timed locking, even during unattended playback."),
+                isOn: $awake.editing.protectVideo
+            )
+        }
+        Divider().opacity(0.4)
+        VStack(alignment: .leading, spacing: compact ? 8 : 10) {
                 VStack(alignment: .leading, spacing: 3.5) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(L10n.t("空闲时调暗内建屏背光", "Dim Built-In Display When Idle"))
                             .font(.system(size: compact ? 12.5 : 13, weight: .medium))
-                        if awake.isIdleDimmed {
+                        if awake.isIdleDimmed && awake.editingBattery == awake.battery {
                             Text(L10n.t("已调暗", "Dimmed"))
                                 .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(activeGreen)
@@ -702,8 +813,8 @@ struct AwakeDashboardView: View {
                     }
                     if !compact {
                         Text(L10n.t(
-                            "空闲达到设定时间后仅调暗 MacBook 内建屏（外接显示器始终常亮），移动鼠标或按键立即恢复原亮度。",
-                            "Dims only the MacBook built-in panel after being idle (external displays stay fully bright), restoring immediately on input."
+                            "空闲达到设定时间后仅调暗 MacBook 内建屏，移动鼠标或按键立即恢复原亮度。",
+                            "Dims only the MacBook built-in panel after being idle, restoring immediately on input."
                         ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -711,7 +822,7 @@ struct AwakeDashboardView: View {
                     }
                 }
 
-                if awake.idleDimBuiltInEnabled {
+                if awake.editing.idleDimBuiltInEnabled && awake.editing.mode != .bright {
                     VStack(alignment: .leading, spacing: compact ? 8 : 9) {
                         // Brightness slider (0% - 100%)
                         VStack(alignment: .leading, spacing: 3) {
@@ -720,7 +831,7 @@ struct AwakeDashboardView: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Spacer()
-                                let pct = Int((awake.idleDimTargetBrightness * 100).rounded())
+                                let pct = Int((awake.editing.idleDimTargetBrightness * 100).rounded())
                                 Text(pct == 0
                                      ? L10n.t("0%（关闭背光）", "0% (Backlight Off)")
                                      : "\(pct)%")
@@ -728,8 +839,8 @@ struct AwakeDashboardView: View {
                                     .monospacedDigit()
                                     .foregroundStyle(pct == 0 ? activeGreen : .secondary)
                             }
-                            Slider(value: $awake.idleDimTargetBrightness, in: 0...1)
-                                .tint(activeGreen)
+                            BrightnessStops(value: $awake.editing.idleDimTargetBrightness)
+                                .frame(height: 25)
                         }
 
                         // Idle delay input + unit dropdown (matching Settings -> Polling Interval style)
@@ -738,21 +849,21 @@ struct AwakeDashboardView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 4)
-                            TextField("3", text: $awake.idleDimDelayText)
+                            TextField("3", text: $awake.editing.idleDimDelayText)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 56)
                                 .multilineTextAlignment(.trailing)
                             LiquidGlassMenuDropdown(
-                                title: awake.idleDimDelayUnit.title,
+                                title: awake.editing.idleDimDelayUnit.title,
                                 fontSize: 12.5,
                                 minWidth: 46,
                                 horizontalPadding: 8
                             ) {
                                 ForEach(AwakeIdleTimeUnit.allCases) { unit in
                                     Button {
-                                        awake.idleDimDelayUnit = unit
+                                        awake.editing.idleDimDelayUnit = unit
                                     } label: {
-                                        if awake.idleDimDelayUnit == unit {
+                                        if awake.editing.idleDimDelayUnit == unit {
                                             Label(unit.title, systemImage: "checkmark")
                                         } else {
                                             Text(unit.title)
@@ -772,27 +883,9 @@ struct AwakeDashboardView: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                if !compact {
-                    AwakeToggleItem(
-                        title: L10n.t("开盖时自动锁屏", "Lock Screen When Lid Opens"),
-                        subtitle: L10n.t(
-                            "合盖运行后重新掀开盖子时立即锁屏保护隐私。",
-                            "Immediately locks the Mac when opening the lid after closed-lid work."
-                        ),
-                        isOn: $awake.lockOnLidOpen
-                    )
-                }
-            }
-            .padding(.leading, compact ? 8 : 10)
-            .padding(.top, 2)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(activeGreen.opacity(0.32))
-                    .frame(width: 2)
-                    .padding(.vertical, 2)
-            }
-            .transition(.opacity.combined(with: .move(edge: .top)))
         }
+        .disabled(awake.editing.mode == .bright)
+        .opacity(awake.editing.mode == .bright ? 0.48 : 1)
     }
 
     // MARK: - Unified Shortcut Trigger Card (Expanded)
@@ -808,10 +901,10 @@ struct AwakeDashboardView: View {
     @ViewBuilder
     private func shortcutControlSection(compact: Bool) -> some View {
         let triggerBinding = Binding<Bool>(
-            get: { awake.shortcutTriggerEnabled },
+            get: { awake.editing.shortcutTriggerEnabled },
             set: { newValue in
                 withAnimation(.easeInOut(duration: 0.18)) {
-                    awake.shortcutTriggerEnabled = newValue
+                    awake.editing.shortcutTriggerEnabled = newValue
                 }
             }
         )
@@ -825,7 +918,7 @@ struct AwakeDashboardView: View {
             isOn: triggerBinding
         )
 
-        if awake.shortcutTriggerEnabled {
+        if awake.editing.shortcutTriggerEnabled {
             VStack(alignment: .leading, spacing: compact ? 9 : 11) {
                 HStack(spacing: 10) {
                     if !compact {
@@ -834,11 +927,11 @@ struct AwakeDashboardView: View {
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 8)
                     }
-                    AwakeShortcutModeSwitcher(selection: $awake.shortcutMode, compact: compact)
+                    AwakeShortcutModeSwitcher(selection: $awake.editing.shortcutMode, compact: compact)
                         .frame(maxWidth: compact ? .infinity : 210)
                 }
 
-                if awake.shortcutMode == .capsLock {
+                if awake.editing.shortcutMode == .capsLock {
                     AwakeToggleItem(
                         title: L10n.t("防止大写转换", "Prevent All-Caps Typing"),
                         subtitle: compact ? nil : L10n.t(
@@ -849,7 +942,7 @@ struct AwakeDashboardView: View {
                             ? (compact ? nil : L10n.t("已授权", "Ready"))
                             : L10n.t("需权限", "Access"),
                         badgeColor: awake.accessibilityGranted ? activeGreen : errorRed,
-                        isOn: $awake.preventUppercaseEnabled
+                        isOn: $awake.editing.preventUppercaseEnabled
                     )
 
                     AwakeToggleItem(
@@ -858,7 +951,7 @@ struct AwakeDashboardView: View {
                             "合盖时，即使远程连接等导致 Caps Lock 关闭，也会自动恢复并保持常醒。",
                             "Keeps Awake active while lid is closed even if remote sessions clear Caps Lock."
                         ),
-                        isOn: $awake.preventCapsLockSyncOff
+                        isOn: $awake.editing.preventCapsLockSyncOff
                     )
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
@@ -907,19 +1000,19 @@ struct AwakeDashboardView: View {
             Text(
                 awake.isRecordingHotkey
                     ? L10n.t("请按下组合键（Esc 取消）…", "Press shortcut (Esc to cancel)…")
-                    : (awake.customHotkey?.displayString ?? L10n.t("未设置", "Not Set"))
+                    : (awake.editing.hotkey?.displayString ?? L10n.t("未设置", "Not Set"))
             )
-            .font(.system(size: 12.5, weight: awake.customHotkey != nil ? .semibold : .regular, design: .rounded))
+            .font(.system(size: 12.5, weight: awake.editing.hotkey != nil ? .semibold : .regular, design: .rounded))
             .foregroundStyle(
                 awake.isRecordingHotkey
                     ? activeGreen
-                    : (awake.customHotkey != nil ? .primary : .secondary)
+                    : (awake.editing.hotkey != nil ? .primary : .secondary)
             )
             .lineLimit(1)
 
             Spacer(minLength: 4)
 
-            if awake.customHotkey != nil && !awake.isRecordingHotkey {
+            if awake.editing.hotkey != nil && !awake.isRecordingHotkey {
                 Button {
                     awake.clearCustomHotkey()
                 } label: {
@@ -938,7 +1031,7 @@ struct AwakeDashboardView: View {
                 if awake.isRecordingHotkey {
                     awake.stopRecordingHotkey()
                 } else {
-                    awake.startRecordingHotkey()
+                    awake.startRecordingHotkey(owner: ui.ownerID)
                 }
             }
         }
@@ -961,14 +1054,16 @@ struct AwakeDashboardView: View {
             Text(L10n.t("系统行为与扩展", "System Behavior & Extras"))
                 .font(.subheadline.weight(.semibold))
 
-            AwakeToggleItem(
-                title: L10n.t("在菜单栏显示 LED 状态灯", "Menu Bar LED Indicator"),
-                subtitle: L10n.t(
-                    "在顶部状态栏显示常醒绿 / 灰指示灯。",
-                    "Shows a color-coded Awake LED status dot in the menu bar."
-                ),
-                isOn: $awake.showMenuBarLED
-            )
+            Group {
+                AwakeToggleItem(
+                    title: L10n.t("在菜单栏显示常醒状态", "Menu Bar Awake Icon"),
+                    subtitle: L10n.t(
+                        "常醒开启时图标为绿色，关闭时为红色。隐藏读数旁图标后，仅常醒开启时显示绿点。",
+                        "Green when on, red when off. Hidden icons show only a green dot while active."
+                    ),
+                    isOn: $awake.editing.showMenuBarLED
+                )
+            }
 
             AwakeToggleItem(
                 title: L10n.t("保持热点连接", "Keep Hotspot Connected"),
@@ -976,9 +1071,9 @@ struct AwakeDashboardView: View {
                     "检测到手机个人热点时每分钟轻探活一次，防止空闲自动断开（普通 Wi-Fi 零开销）。",
                     "Sends a lightweight periodic probe when on a phone hotspot to prevent idle drops."
                 ),
-                badgeText: awake.hotspotGateway != nil ? L10n.t("保活中", "Active") : nil,
+                badgeText: (awake.hotspotGateway != nil && awake.editingBattery == awake.battery) ? L10n.t("保活中", "Active") : nil,
                 badgeColor: activeGreen,
-                isOn: $awake.keepHotspotEnabled
+                isOn: $awake.editing.keepHotspotEnabled
             )
 
             Divider().opacity(0.42)
@@ -1031,12 +1126,16 @@ struct AwakeDashboardView: View {
 
     private var compactQuickModeCard: some View {
         VStack(alignment: .leading, spacing: 9) {
-            AwakeToggleItem(
-                title: L10n.t("合盖不休眠", "Closed-Lid Awake"),
-                badgeText: awake.helperAuthorized ? L10n.t("已授权", "Ready") : L10n.t("需授权", "Auth"),
-                badgeColor: awake.helperAuthorized ? activeGreen : warningAmber,
-                isOn: $awake.closedLidEnabled
-            )
+            lidControls
+            AwakeToggleItem(title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"), isOn: $awake.editing.lockOnLidOpen)
+            if awake.lockAlertsUnavailable && awake.isActive {
+                Text(L10n.t("锁屏提醒不可用，请检查系统通知权限。", "Lock alerts unavailable. Check notification permissions."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            if awake.lockUnconfirmed {
+                Text(L10n.t("未能确认锁屏，请按 ⌃⌘Q 手动锁定。", "Lock unconfirmed. Press ⌃⌘Q to lock."))
+                    .font(.caption).foregroundStyle(.orange)
+            }
             Divider().opacity(0.4)
             keepScreenAwakeSection(compact: true)
         }
@@ -1072,28 +1171,22 @@ struct AwakeDashboardView: View {
                     .padding(.horizontal, 12)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    shortcutControlSection(compact: true)
-
-                    Divider().opacity(0.4)
-
-                    AwakeToggleItem(
-                        title: L10n.t("菜单栏 LED 状态灯", "Menu Bar LED"),
-                        isOn: $awake.showMenuBarLED
-                    )
-                    AwakeToggleItem(
-                        title: L10n.t("保持热点连接", "Keep Hotspot Connected"),
-                        badgeText: awake.hotspotGateway != nil ? L10n.t("保活中", "Active") : nil,
-                        badgeColor: activeGreen,
-                        isOn: $awake.keepHotspotEnabled
-                    )
-                    if awake.keepScreenAwakeEnabled {
+                    Group {
                         AwakeToggleItem(
-                            title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"),
-                            isOn: $awake.lockOnLidOpen
+                            title: L10n.t("菜单栏常醒状态", "Menu Bar Awake Icon"),
+                            isOn: $awake.editing.showMenuBarLED
                         )
                     }
+                    AwakeToggleItem(
+                        title: L10n.t("保持热点连接", "Keep Hotspot Connected"),
+                        badgeText: (awake.hotspotGateway != nil && awake.editingBattery == awake.battery) ? L10n.t("保活中", "Active") : nil,
+                        badgeColor: activeGreen,
+                        isOn: $awake.editing.keepHotspotEnabled
+                    )
                     Divider().opacity(0.4)
                     cliSkillPlaceholderRow
+                    Divider().opacity(0.4)
+                    shortcutControlSection(compact: true)
                 }
                 .padding(12)
                 .transition(.opacity)
@@ -1101,5 +1194,36 @@ struct AwakeDashboardView: View {
         }
         .awakeCardSurface(cornerRadius: 12, style: cardStyle)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+struct BrightnessStops: NSViewRepresentable {
+    @Binding var value: Double
+    func makeCoordinator() -> Coordinator { Coordinator(value: $value) }
+    func makeNSView(context: Context) -> NSSlider {
+        let control = NSSlider(value: value * 10, minValue: 0, maxValue: 10,
+                               target: context.coordinator, action: #selector(Coordinator.change(_:)))
+        control.numberOfTickMarks = 11
+        control.allowsTickMarkValuesOnly = true
+        control.tickMarkPosition = .below
+        control.isContinuous = true
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return control
+    }
+    func updateNSView(_ view: NSSlider, context: Context) {
+        context.coordinator.value = $value
+        view.setAccessibilityLabel(L10n.t("空闲目标亮度", "Idle Brightness"))
+        view.setAccessibilityValueDescription(String(Int((value * 100).rounded())) + "%")
+        if view.doubleValue != (value * 10).rounded() { view.doubleValue = (value * 10).rounded() }
+    }
+    @MainActor final class Coordinator: NSObject {
+        var value: Binding<Double>
+        init(value: Binding<Double>) { self.value = value }
+        @objc func change(_ sender: NSSlider) {
+            let snapped = sender.doubleValue.rounded() / 10
+            if abs(value.wrappedValue - snapped) > 0.0001 {
+                value.wrappedValue = snapped
+            }
+        }
     }
 }

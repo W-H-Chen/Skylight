@@ -3,11 +3,16 @@ import Combine
 import SwiftUI
 
 enum MenuReading: String, CaseIterable, Identifiable {
-    case co2, tvoc, particulate, climate, traffic
+    case iconOnly, co2, tvoc, particulate, climate, traffic
+
+    static func preference(_ value: String?) -> Self {
+        value.flatMap(Self.init(rawValue:)) ?? .iconOnly
+    }
 
     var id: Self { self }
     var title: String {
         switch self {
+        case .iconOnly: return L10n.t("仅显示图标", "Icon Only")
         case .co2: return "CO₂"
         case .tvoc: return "TVOC"
         case .particulate: return "PM2.5 / PM10"
@@ -22,7 +27,7 @@ enum MenuReading: String, CaseIterable, Identifiable {
         case .tvoc: return [5]
         case .particulate: return [1, 2]
         case .climate: return [3, 4]
-        case .traffic: return []
+        case .iconOnly, .traffic: return []
         }
     }
 
@@ -34,7 +39,7 @@ enum MenuReading: String, CaseIterable, Identifiable {
             ]
         }
         return metrics.map { index in
-            let number = display.readings[index].number
+            let number = display.readings.indices.contains(index) ? display.readings[index].number : nil
             let value: String
             if let number {
                 switch index {
@@ -50,50 +55,84 @@ enum MenuReading: String, CaseIterable, Identifiable {
     }
 }
 
-private struct SkylightMenuBarGlyph: View {
+struct SkylightMenuBarGlyph: View {
+    var ribbon = true
+    var size: CGFloat = 15
     var body: some View {
-        Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size)
-            let insetRect = rect.insetBy(dx: 1.0, dy: 1.0)
-            let framePath = Path(roundedRect: insetRect, cornerRadius: 3.6, style: .continuous)
-            context.stroke(framePath, with: .foreground, style: StrokeStyle(lineWidth: 1.25))
-
-            // Iconic Skylight arched top light beam inside the rounded squircle
-            let cx = rect.midX
-            let topY = insetRect.minY + 0.5
-            var dome = Path()
-            dome.move(to: CGPoint(x: cx - 4.4, y: topY))
-            dome.addQuadCurve(
-                to: CGPoint(x: cx + 4.4, y: topY),
-                control: CGPoint(x: cx, y: topY + 6.6)
-            )
-            dome.closeSubpath()
-            context.fill(dome, with: .foreground)
-
-            var halo = Path()
-            halo.move(to: CGPoint(x: insetRect.minX + 2.2, y: insetRect.maxY - 3.6))
-            halo.addQuadCurve(
-                to: CGPoint(x: insetRect.maxX - 2.2, y: insetRect.maxY - 3.6),
-                control: CGPoint(x: cx, y: insetRect.maxY - 6.8)
-            )
-            context.stroke(halo, with: .foreground, style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+        Canvas { context, bounds in
+            context.scaleBy(x: bounds.width / 18, y: bounds.height / 18)
+            if ribbon {
+                context.translateBy(x: 9, y: 9)
+                var fold = Path()
+                fold.move(to: CGPoint(x: -4.9, y: -1.4))
+                fold.addCurve(to: CGPoint(x: 0, y: -9), control1: CGPoint(x: -3.2, y: -3.1), control2: CGPoint(x: -4.2, y: -9))
+                fold.addCurve(to: CGPoint(x: 3.5, y: -6), control1: CGPoint(x: 1.9, y: -9), control2: CGPoint(x: 3.3, y: -7.8))
+                fold.addCurve(to: CGPoint(x: -1.1, y: -5.1), control1: CGPoint(x: 2.3, y: -7.9), control2: CGPoint(x: 0.4, y: -7.6))
+                fold.addCurve(to: CGPoint(x: -4.9, y: -1.4), control1: CGPoint(x: -2.2, y: -3.3), control2: CGPoint(x: -3.3, y: -1.7))
+                for _ in 0..<6 {
+                    context.fill(fold, with: .foreground)
+                    context.rotate(by: .degrees(60))
+                }
+                return
+            }
+            let stroke = StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round)
+            var arch = Path()
+            arch.move(to: CGPoint(x: 2, y: 10))
+            arch.addLine(to: CGPoint(x: 2, y: 8.5))
+            arch.addCurve(to: CGPoint(x: 16, y: 8.5),
+                          control1: CGPoint(x: 2, y: -0.83), control2: CGPoint(x: 16, y: -0.83))
+            arch.addLine(to: CGPoint(x: 16, y: 10))
+            context.stroke(arch, with: .foreground, style: stroke)
+            context.fill(Path(ellipseIn: CGRect(x: 6.6, y: 5.1, width: 4.8, height: 4.8)), with: .foreground)
+            var air = Path()
+            air.move(to: CGPoint(x: 1.5, y: 13.5))
+            air.addCurve(to: CGPoint(x: 16.5, y: 12.8),
+                         control1: CGPoint(x: 7, y: 10), control2: CGPoint(x: 11, y: 16.3))
+            air.move(to: CGPoint(x: 4, y: 16.4))
+            air.addCurve(to: CGPoint(x: 13.5, y: 16.6),
+                         control1: CGPoint(x: 7, y: 14.8), control2: CGPoint(x: 10, y: 17.5))
+            context.stroke(air, with: .foreground, style: stroke)
         }
-        .frame(width: 15, height: 15)
+        .frame(width: size, height: size)
+    }
+}
+
+enum MenuMark: Hashable {
+    case hidden, dot, mono, on, off
+    static func resolve(show: Bool, status: Bool, active: Bool) -> Self {
+        if !show { return status && active ? .dot : .hidden }
+        return status ? (active ? .on : .off) : .mono
+    }
+    var template: Bool { self == .mono || self == .hidden }
+}
+
+@MainActor
+enum SkylightStatusArtwork {
+    static let compactWidth: CGFloat = 10
+    private struct Key: Hashable { let mark: MenuMark; let ribbon: Bool; let compact: Bool }
+    private static var cache: [Key:NSImage] = [:]
+    static func image(_ mark: MenuMark, ribbon: Bool, compact: Bool) -> NSImage {
+        let key = Key(mark: mark, ribbon: ribbon, compact: compact)
+        if let image = cache[key] { return image }
+        let tint: Color = mark == .mono ? .black : (mark == .off ? .red : Color(red: 0.19, green: 0.84, blue: 0.42))
+        let side: CGFloat = compact ? compactWidth : 20
+        let renderer = ImageRenderer(content: SkylightMenuBarGlyph(ribbon: ribbon, size: compact ? 10 : 18)
+            .foregroundStyle(tint).frame(width: side, height: side))
+        renderer.scale = 2
+        let image = renderer.nsImage ?? NSImage(systemSymbolName: "sun.horizon", accessibilityDescription: "Skylight") ?? NSImage()
+        image.isTemplate = !compact && mark.template
+        cache[key] = image
+        return image
     }
 }
 
 struct MenuReadingLabel: View {
     var choice: MenuReading
     var display: DeviceDisplay
-    var showIcon: Bool = false
-    var linesOverride: [String]? = nil
+    let lines: [String]
 
     var body: some View {
-        let lines = linesOverride ?? choice.lines(display)
-        HStack(spacing: 4) {
-            if showIcon {
-                SkylightMenuBarGlyph()
-            }
+        Group {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(lines.indices, id: \.self) { index in
                     Text(lines[index])
@@ -103,7 +142,7 @@ struct MenuReadingLabel: View {
             }
         }
         .opacity((choice != .traffic && display.stale) ? 0.62 : 1)
-        .accessibilityLabel(lines.joined(separator: "，") + ((choice != .traffic && display.stale) ? "，离线" : ""))
+        .accessibilityLabel(lines.joined(separator: "，") + ((choice != .traffic && display.stale) ? L10n.t("，离线", ", Offline") : ""))
     }
 }
 
@@ -148,12 +187,13 @@ struct NotchGeometry {
 }
 
 private enum NotchInkHalo {
-    static let scale: CGFloat = 2
+    // Soft radial gradient with bilinear interpolation looks identical at 1x while cutting CPU & RAM 4x.
+    static let scale: CGFloat = 1
 
-    @MainActor private static var cachedKey: HaloKey?
-    @MainActor private static var cachedImage: CGImage?
+    @MainActor private static var cache: [HaloKey: CGImage] = [:]
+    @MainActor private static var cacheOrder: [HaloKey] = []
 
-    private struct HaloKey: Equatable {
+    private struct HaloKey: Hashable {
         let width: Int
         let height: Int
         let cutoutW: Int
@@ -165,7 +205,7 @@ private enum NotchInkHalo {
     static func cached(size: CGSize, cutout: CGSize, amount: Double) -> CGImage? {
         let clamped = min(1.0, max(0.0, amount))
         guard clamped > 0.002 else { return nil }
-        let quantized = Int((clamped * 200).rounded())
+        let quantized = Int((clamped * 100).rounded())
         let key = HaloKey(
             width: Int((size.width * scale).rounded(.up)),
             height: Int((size.height * scale).rounded(.up)),
@@ -173,10 +213,14 @@ private enum NotchInkHalo {
             cutoutH: Int((cutout.height * 10).rounded()),
             quantizedAmount: quantized
         )
-        if key == cachedKey { return cachedImage }
-        let built = image(size: size, cutout: cutout, amount: Double(quantized) / 200.0)
-        cachedKey = key
-        cachedImage = built
+        if let existing = cache[key] { return existing }
+        guard let built = image(size: size, cutout: cutout, amount: Double(quantized) / 100.0) else { return nil }
+        if cacheOrder.count >= 16, let evicted = cacheOrder.first {
+            cacheOrder.removeFirst()
+            cache.removeValue(forKey: evicted)
+        }
+        cache[key] = built
+        cacheOrder.append(key)
         return built
     }
 
@@ -318,6 +362,14 @@ final class NotchDisplay: ObservableObject {
     private var hover = NotchHover()
     private let presentation = NotchPresentation()
 
+    deinit {
+        MainActor.assumeIsolated {
+            timer?.invalidate()
+            revealTask?.cancel()
+            hideTask?.cancel()
+        }
+    }
+
     func connect(_ meter: Meter) {
         self.meter = meter
         config = meter.$notchEnabled.removeDuplicates().combineLatest(meter.$notchStyle.removeDuplicates())
@@ -325,8 +377,8 @@ final class NotchDisplay: ObservableObject {
                 self?.configure(enabled: enabled, style: style)
             }
         editingSub = meter.$activeTab.removeDuplicates()
-            .combineLatest(meter.$settingsCategory.removeDuplicates())
-            .sink { [weak self] _, _ in
+            .combineLatest(meter.$settingsCategory.removeDuplicates(), meter.$notchPreview.removeDuplicates())
+            .sink { [weak self] _, _, _ in
                 Task { @MainActor in self?.syncEditingPreview() }
             }
         screens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
@@ -343,14 +395,11 @@ final class NotchDisplay: ObservableObject {
     }
 
     private var isSettingsPreviewActive: Bool {
-        guard let meter, meter.activeTab == .settings else { return false }
+        guard let meter, meter.notchPreview, meter.activeTab == .settings else { return false }
         let hasVisibleWindow = NSApp.windows.contains { window in
-            window !== panel && window.isVisible && window.canBecomeKey && window.level != .statusBar
+            window !== panel && window.isVisible && window.canBecomeKey
         }
-        if !hasVisibleWindow {
-            meter.activeTab = .air
-            return false
-        }
+        guard hasVisibleWindow else { return false }
         return meter.settingsCategory == .appearance
     }
 
@@ -391,31 +440,45 @@ final class NotchDisplay: ObservableObject {
                                      style: style)
         self.geometry = geometry
         if style == .liquid { refractionRegion = NotchRefractionRegion(screen: screen, surface: geometry.surface) }
-        let timer = Timer(timeInterval: 1.0 / 24, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.trackPointer()
-            }
-        }
-        timer.tolerance = 0.012
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
+        schedulePointerTimer(fast: false)
         if isSettingsPreviewActive {
             hover.setExpanded(true)
             open(in: geometry, immediate: true)
         }
     }
 
+    private var timerFast = false
+
+    private func schedulePointerTimer(fast: Bool) {
+        if timer?.isValid == true && timerFast == fast { return }
+        timer?.invalidate()
+        timerFast = fast
+        let interval = fast ? (1.0 / 12.0) : 0.35
+        let newTimer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.trackPointer()
+            }
+        }
+        newTimer.tolerance = fast ? 0.012 : 0.08
+        RunLoop.main.add(newTimer, forMode: .common)
+        self.timer = newTimer
+    }
+
     private func trackPointer() {
         guard let geometry else { return }
         if isSettingsPreviewActive {
+            schedulePointerTimer(fast: false)
             if !hover.expanded || panel?.isVisible != true {
                 hover.setExpanded(true)
                 open(in: geometry)
             }
             return
         }
+        let point = NSEvent.mouseLocation
+        let nearTop = hover.expanded || point.y >= geometry.entry.minY - 120
+        schedulePointerTimer(fast: nearTop)
         guard let opening = hover.update(at: ProcessInfo.processInfo.systemUptime,
-                                         point: NSEvent.mouseLocation, geometry: geometry) else { return }
+                                         point: point, geometry: geometry) else { return }
         if opening { open(in: geometry) } else { close() }
     }
 
@@ -451,6 +514,8 @@ final class NotchDisplay: ObservableObject {
         }
         panel?.contentView?.layoutSubtreeIfNeeded()
         let reduceMotion = immediate || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        revealTask?.cancel()
+        revealTask = nil
         if !wasVisible && !reduceMotion {
             // Let the first collapsed frame reach the window before starting the morph.
             revealTask = Task { @MainActor [weak self] in
@@ -785,7 +850,7 @@ private struct NotchAwakeShoulderButton: View {
                     .fill(active ? ledColor : Color.white.opacity(hoverState.hovering ? 0.45 : 0.24))
                     .frame(width: 5.5, height: 5.5)
                     .shadow(color: active ? ledColor.opacity(0.85) : .clear, radius: 3)
-                Image(systemName: active ? "bolt.fill" : "bolt.slash")
+                Text(L10n.t("常醒", "Awake")).lineLimit(1).minimumScaleFactor(0.72)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(fgColor)
             }
@@ -909,21 +974,6 @@ private struct NotchContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                if awake.isActive {
-                    HStack(spacing: 3) {
-                        Circle()
-                            .fill(awake.ledState.color)
-                            .frame(width: 5, height: 5)
-                        Text(awake.compactCountdownLabel ?? L10n.t("常醒", "Awake"))
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(awake.ledState.color)
-                    }
-                    .padding(.horizontal, 5.5)
-                    .padding(.vertical, 1.5)
-                    .background(awake.ledState.color.opacity(0.16), in: Capsule())
-                    .layoutPriority(1)
-                }
                 if meter.notchShowTraffic {
                     NotchTrafficTicker(traffic: meter.traffic)
                         .layoutPriority(1)
@@ -992,14 +1042,18 @@ struct MenuBarStatusLabel: View {
     let traffic: TrafficManager
 
     var body: some View {
-        if meter.menuReading == .traffic {
+        if meter.menuReading == .iconOnly {
+            let mark = MenuMark.resolve(show: true, status: awake.showMenuBarLED, active: awake.isActive)
+            Image(nsImage: SkylightStatusArtwork.image(mark, ribbon: meter.ribbonIcon, compact: false))
+                .renderingMode(mark.template ? .template : .original)
+                .accessibilityLabel(awake.isActive ? L10n.t("Skylight，常醒已开启", "Skylight, Awake on") : L10n.t("Skylight，常醒已关闭", "Skylight, Awake off"))
+        } else if meter.menuReading == .traffic {
             MenuBarTrafficStatusLabel(meter: meter, awake: awake, traffic: traffic)
         } else {
             MenuReadingImage(
                 choice: meter.menuReading,
                 display: meter.displayed,
-                showIcon: meter.showMenuBarIcon,
-                awakeLED: awake.showMenuBarLED ? awake.ledState : nil
+                ribbon: meter.ribbonIcon, mark: .resolve(show: meter.showReadingIcon, status: awake.showMenuBarLED, active: awake.isActive)
             )
         }
     }
@@ -1014,8 +1068,7 @@ private struct MenuBarTrafficStatusLabel: View {
         MenuReadingImage(
             choice: .traffic,
             display: meter.displayed,
-            showIcon: meter.showMenuBarIcon,
-            awakeLED: awake.showMenuBarLED ? awake.ledState : nil,
+            ribbon: meter.ribbonIcon, mark: .resolve(show: meter.showReadingIcon, status: awake.showMenuBarLED, active: awake.isActive),
             trafficDownBps: traffic.liveDownloadBps,
             trafficUpBps: traffic.liveUploadBps
         )
@@ -1025,8 +1078,8 @@ private struct MenuBarTrafficStatusLabel: View {
 struct MenuReadingImage: View {
     let choice: MenuReading
     let display: DeviceDisplay
-    let showIcon: Bool
-    var awakeLED: AwakeLEDState? = nil
+    let ribbon: Bool
+    let mark: MenuMark
     var trafficDownBps: Double = 0
     var trafficUpBps: Double = 0
 
@@ -1035,8 +1088,8 @@ struct MenuReadingImage: View {
         struct Key: Equatable {
             let lines: [String]
             let stale: Bool
-            let showIcon: Bool
-            let awakeLED: AwakeLEDState?
+            let ribbon: Bool
+            let mark: MenuMark
         }
         static var key: Key?
         static var image: NSImage?
@@ -1045,70 +1098,45 @@ struct MenuReadingImage: View {
     var body: some View {
         let lines = choice.lines(display, trafficDownBps: trafficDownBps, trafficUpBps: trafficUpBps)
         let isStale = choice == .traffic ? false : display.stale
-        let currentKey = Cache.Key(lines: lines, stale: isStale, showIcon: showIcon, awakeLED: awakeLED)
+        let currentKey = Cache.Key(lines: lines, stale: isStale, ribbon: ribbon, mark: mark)
         Group {
             if let bitmap = cachedBitmap(for: currentKey) {
-                Image(nsImage: bitmap)
+                Image(nsImage: bitmap).renderingMode(mark.template ? .template : .original)
             } else {
                 Text(lines.joined(separator: " · "))
             }
         }
-        .accessibilityLabel(lines.joined(separator: "，") + (isStale ? "，离线" : ""))
+        .accessibilityLabel(lines.joined(separator: "，") + (isStale ? L10n.t("，离线", ", Offline") : ""))
     }
 
     private func cachedBitmap(for key: Cache.Key) -> NSImage? {
         if Cache.key == key, let existing = Cache.image {
             return existing
         }
-        let label = MenuReadingLabel(choice: choice, display: display, showIcon: showIcon, linesOverride: key.lines)
+        let label = MenuReadingLabel(choice: choice, display: display, lines: key.lines)
         let renderer = ImageRenderer(content: label.foregroundStyle(.black).fixedSize())
         renderer.scale = 2
         guard let baseBitmap = renderer.nsImage else { return nil }
         baseBitmap.isTemplate = true
 
         let finalImage: NSImage
-        if let led = key.awakeLED,
+        if key.mark != .hidden,
            let baseCG = baseBitmap.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            let dotWidth: CGFloat = 10
+            let iconWidth: CGFloat = key.mark == .dot ? 6 : SkylightStatusArtwork.compactWidth
+            let glyph = key.mark == .dot ? nil : SkylightStatusArtwork.image(key.mark, ribbon: key.ribbon, compact: true)
             let spacing: CGFloat = 4
             let totalSize = NSSize(
-                width: ceil(dotWidth + spacing + baseBitmap.size.width),
+                width: ceil(iconWidth + spacing + baseBitmap.size.width),
                 height: max(18, ceil(baseBitmap.size.height))
             )
             let composed = NSImage(size: totalSize, flipped: false) { rect in
                 guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
 
-                // 1. Draw colored Awake LED dot
-                let dotDiameter: CGFloat = 7.2
-                let dotRect = CGRect(
-                    x: (dotWidth - dotDiameter) * 0.5,
-                    y: (rect.height - dotDiameter) * 0.5,
-                    width: dotDiameter,
-                    height: dotDiameter
-                )
-                let ledNSColor: NSColor
-                switch led {
-                case .off:
-                    ledNSColor = NSColor.labelColor.withAlphaComponent(0.35)
-                case .active:
-                    ledNSColor = NSColor(srgbRed: 0.22, green: 0.82, blue: 0.48, alpha: 1.0)
-                case .warning:
-                    ledNSColor = NSColor(srgbRed: 0.96, green: 0.66, blue: 0.18, alpha: 1.0)
-                case .error:
-                    ledNSColor = NSColor(srgbRed: 0.96, green: 0.34, blue: 0.34, alpha: 1.0)
-                }
-
-                if led != .off {
-                    let haloRect = dotRect.insetBy(dx: -1.3, dy: -1.3)
-                    ctx.setFillColor(ledNSColor.withAlphaComponent(0.30).cgColor)
-                    ctx.fillEllipse(in: haloRect)
-                }
-                ctx.setFillColor(ledNSColor.cgColor)
-                ctx.fillEllipse(in: dotRect)
-
-                // 2. Draw air reading mask filled with current menu bar labelColor (no nested lockFocus)
+                let box = CGRect(x: 0, y: floor(rect.midY - iconWidth / 2), width: iconWidth, height: iconWidth)
+                if let glyph { glyph.draw(in: box) }
+                else { ctx.setFillColor(NSColor.systemGreen.cgColor); ctx.fillEllipse(in: box) }
                 let readingRect = CGRect(
-                    x: dotWidth + spacing,
+                    x: iconWidth + spacing,
                     y: (rect.height - baseBitmap.size.height) * 0.5,
                     width: baseBitmap.size.width,
                     height: baseBitmap.size.height
@@ -1120,7 +1148,7 @@ struct MenuReadingImage: View {
                 ctx.restoreGState()
                 return true
             }
-            composed.isTemplate = false
+            composed.isTemplate = key.mark.template
             finalImage = composed
         } else {
             finalImage = baseBitmap

@@ -5,6 +5,203 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 
 ---
 
+## [v3.4.1] - 2026-12-16
+
+- 安全与签名加固：切换应用图标仅更新运行态图标，不再写入 `.app` 包破坏 Hardened Runtime 签名；移除硬编码默认 MQTT 用户名并在离开连接设置时清空密码草稿；局域网地址校验限定私网与本地主机名并规范化大小写和默认端口；数据库启用防符号链接打开及 `0700/0600` 权限加固；导出 CSV 防公式注入；旧助手清理兼容 Homebrew `/usr/local` 权限并修复 `0750 /etc/sudoers.d` 误判。
+- 常醒与合盖守护修复：守护断连后客户端清理失效租约，服务端每 10 秒立即重试恢复；编辑备用供电配置的定时项不再取消当前生效的「本次合盖关闭」；修复弹窗与独立窗口相互覆盖编辑状态及中断快捷键录制；修正备用配置徽标、全角数字输入及通知权限恢复重检；未授权或临时签名版在合盖开关上明确提示状态。
+- 流量与空气监测修复：聚合 `nettop` 重复 Socket 消除空闲幽灵流量；精确匹配 `dae`/`daed` 避免误杀 `*Daemon` 进程；保留新进程首帧流量；反向 DNS 增加容量淘汰并跳过 `UDP:*`；修复含逗号进程名、PID 复用、网络重命名被还原、时间轴本地时区与降采样求和、热力图夏令时对齐、应用占比与域名聚合截断；`L10n` 加锁消除跨线程数据竞争。
+- 历史清理与界面交互修复：自动与手动清理均通过活跃连接串行压缩并截断 WAL，增加 `bucket` 索引消除锁冲突与重复触发；修复局域网 JSON→MsgPack 回退、多云端部分失败清空设备与幽灵 LAN 项；修复主题与标签拖拽中断卡死、悬停图表单位残留、辅助窗口主题同步与详情窗首次尺寸闪烁。
+- 性能优化：刘海折射像素签名移出主线程并取消滑块积压渲染，光晕改 1x 多槽缓存，刘海与常醒空闲自适应降频；解除侧边悬停窗循环引用并在隐藏时释放视图，大窗口关闭后释放并按结束缩放落盘；流量分析列表改为 `LazyVStack`、合并 SQLite 汇总查询并增加 `(network_id, bucket)` 索引、缓存二维码图片与缺失图标。
+
+- Security & signing: app icon switching now updates only the running app icon without mutating the signed `.app` bundle; removed hardcoded default MQTT username and cleared draft password on leaving Connection settings; restricted LAN addresses to private/local hosts with normalization; added `SQLITE_OPEN_NOFOLLOW` and `0700/0600` permissions for SQLite databases; neutralized CSV formula injection; legacy cleanup now supports Homebrew `/usr/local` permissions and handles `0750 /etc/sudoers.d`.
+- Awake & lid helper: clear stale ownership on dead XPC connections and retry rollback every 10s when the owner disconnects; editing the inactive profile's timer no longer cancels live Stop-on-Close; prevented popover and standalone windows from clobbering profile selection or hotkey recording; fixed inactive-profile badges, full-width digit parsing, notification permission refresh, and unauthorized/ad-hoc lid toggle states.
+- Traffic & air monitoring: aggregated duplicate `nettop` sockets to eliminate idle phantom traffic; matched `dae`/`daed` exactly so `*Daemon` processes are not misclassified as proxies; captured first-frame traffic for new/short-lived processes; added bounded eviction to reverse DNS and skipped `UDP:*`; fixed comma process headers, PID reuse, network rename persistence, local-midnight/summed timeline downsampling, DST-safe heatmaps, accurate app share/domain totals, and thread-safe `L10n`.
+- History & UI: serialized auto and manual pruning with compaction and `wal_checkpoint(TRUNCATE)` plus a `bucket` index; fixed JSON-to-MsgPack fallback, multi-cloud partial-outage preservation, drag-cancellation freezes, stale chart hover tooltips, auxiliary window theme sync, and initial detail panel sizing.
+- Performance: moved notch refraction pixel hashing off `@MainActor` with task cancellation, switched halo cache to 1x multi-slot, adapted idle notch/Awake polling, broke hover-panel retain cycles and detached hidden views, released closed main windows, switched traffic app rows to `LazyVStack`, consolidated SQLite summary queries with `(network_id, bucket)` index, and cached QR/missing-icon lookups.
+
+---
+
+## [v3.4] - 2026-12-16
+
+- 可提前选择「合盖关闭常醒，恢复系统默认睡眠」。本次选择跨供电切换，暂停其他定时和合盖防睡眠，保留电池与电源偏好。取消、手动结束或合盖后恢复原配置。
+- 状态栏与独立窗口共用合盖控件。监听真实合盖事件并在睡眠前和唤醒时复查。只释放 Skylight 的请求，其他应用仍可能阻止休眠。
+- 空闲调暗前最多 5 秒先降低亮度差的 35%，短时限提前约三分之一。到时平滑降至目标，键鼠活动恢复，原亮度偏低时不会调亮。
+- 视频检测移至后台，锁屏前再次检查播放与输入。排除暂停和纯音频提示。未能确认锁屏时显示应用内警告并尝试发送通知，提示通知权限不足。
+- 只撤销本次持有的常醒请求，不再强制整机睡眠。检测到原有禁止睡眠时提示，外部取消后不抢回。多个程序同时写入相同的系统设置时无法可靠区分来源。
+- 高温危急或合盖时温度严重偏高会停止常醒。每 30 秒核对本次合盖防睡眠，主程序退出或 2 分钟无响应时独立守护尝试恢复并有限重试。
+- 开发签名版与正式签名版改用 macOS 后台服务。管理员批准后无需按日续期，授权可移除。临时签名版不能启用合盖助手，普通常醒仍可用。
+- 更新授权会先清理旧助手和旧规则，可能单独要求管理员确认。清理失败时不会启用新服务。双方校验签名，仅当前控制台用户的 Skylight 可申请合盖控制。
+- 设置 → 其他显示空气与流量数据库占用。可确认后清理 90 天前的历史并压缩文件，也可开启 512 MiB 触发的每日清理。默认不自动删除。
+- 按功能调整硬件轮询。流量保持秒级采集并减少数组复制。刘海折射改用 Metal，连续静态画面跳过重复渲染并降低采样频率。
+
+- Preselect Stop Awake on Lid Close. This one-time choice follows power changes and suspends other timers and closed-lid protection without overwriting either profile. Cancel, stop or close the lid to restore the presets.
+- Both windows share lid controls. Hardware events supplement checks before sleep and on wake. Skylight releases its own requests. Other apps can still prevent sleep.
+- Preview 35% of the brightness drop up to five seconds early, or a third of short intervals. Fade to target at timeout and restore on input.
+- Check playback in the background and recheck playback and input before idle lock. Exclude pause and audio hints. Warn in-app on unconfirmed lock or unavailable alerts.
+- Release only our assertions and stop forcing sleep. Warn about existing sleep overrides and yield to external clearing. Concurrent identical system writes cannot be attributed reliably.
+- Stop at critical thermal pressure or serious pressure with lid closed. Verify our lid override every 30 seconds and attempt rollback with bounded retries on exit or after two minutes without a heartbeat.
+- Apple Development and Developer ID builds use a macOS background service. Approval persists without daily renewal and can be revoked. Ad-hoc builds retain regular Awake but cannot enable the lid helper.
+- Updating removes the legacy helper and rule first and may require a separate admin confirmation. Cleanup failure blocks activation. Both endpoints verify signatures and only Skylight in the console session can acquire control.
+- Other settings show combined history size. Confirm to prune records older than 90 days and compact, or opt into daily checks at 512 MiB. Automatic deletion defaults off.
+- Adapt hardware polling and reduce copies in one-second traffic sampling. Metal refraction skips redundant frames and backs off on static content.
+
+## [v3.3] - 2026-12-16
+
+- 常醒新增「观看视频时暂停空闲计时」，电源、电池可分别设置。默认开启。识别到播放器的防熄屏请求时暂停应用调暗和定时锁屏，请求结束后重新计时。后台播放也可能延后锁屏，部分播放器无法识别。
+- 本次合盖防休眠由独立进程看护，主程序异常退出后尝试恢复并有限重试。不会接管启动前已有的禁止休眠状态。守护进程同时被终止或授权失效时仍可能无法恢复。
+- 合盖前检查助手文件、目录权限和摘要。锁屏请求失败时再次核对，最多请求两次。无法确认时在应用内提醒，并尝试发送系统通知。
+- 局域网读取禁用重定向、Cookie 和缓存，单次响应限制为 512 KiB。仅支持 HTTP 的设备仍需使用可信网络。
+- 常醒及大写锁定触发均关闭时减少轮询。窗口被遮挡时暂停空气提醒，降低刘海检测与低电量模式折射刷新频率。
+- 流量采集保留秒级统计，空闲时减少汇总查询、零流量写入和缓存占用。限制数据库日志保留大小，全部历史跨越两年以上时合并图表点，保留原始记录。
+
+- A per-power video option pauses app dimming and idle lock during recognized video display requests. Enabled by default. Background playback may defer locking. Some players are not detected.
+- A separate guard attempts rollback when the app exits unexpectedly, with bounded retries. It preserves pre-existing settings. Killing both processes or losing authorization can prevent restoration.
+- Verify helper ownership, permissions and digest. Request lock at most twice, then warn in-app and attempt a notification if unconfirmed.
+- LAN requests reject redirects, cookies and cache and limit responses to 512 KiB. Use a trusted network for HTTP devices.
+- Reduce inactive polling, pause occluded air pulses and lower notch and low-power refraction refresh rates.
+- Keep one-second traffic counters while reducing idle queries, zero-byte writes and cache use. Limit retained SQLite journals and aggregate long-range charts without deleting records.
+
+---
+
+## [v3.2.1] - 2026-12-16
+
+- 插拔电源时，常醒页自动切换到实际供电配置。手动预编辑另一套设置时，重复通知不会打断编辑。插头或电池图标始终显示实际供电来源，绿色表示常醒已开启，灰色表示已关闭。
+- The Awake selector follows adapter and battery transitions. Repeated notifications preserve manual edits. The plug or battery shows the actual power source, green when Awake is on and gray when off.
+
+---
+
+## [v3.2] - 2026-12-16
+
+### 中文更新说明
+
+- 常醒开关下新增电源和电池两套配置。首次沿用旧设置，随后分别保存定时关闭、合盖运行、开盖锁屏、屏幕模式、调暗、热点、状态指示及快捷键。编辑另一套不会立即切换运行设置。
+- 切换供电后约 3 秒内自动应用对应配置，常醒已开启时按新时长重新倒计时。授权仍由本机共用。
+- 合并为系统默认、锁屏、不锁屏、不熄屏不锁屏四档。系统默认只读显示电源及电池的熄屏时间，缺失时标明未读取。熄屏时间不等于要求密码的时间。
+- 锁屏模式按实际空闲时间请求锁定，可选择秒、分、时，最长 24 小时。非默认模式在常醒期间尝试暂缓普通自动锁屏，保持亮屏模式还暂停空闲调暗。退出常醒后释放临时请求，不修改系统锁定偏好。手动锁屏及强制策略仍优先，系统可能提前锁定。
+- 外观中直接预览光环和拱窗，选中项下方显示圆点。窗口背景和常醒、流量材质移至应用图标之后。
+
+### English Release Notes
+
+- Separate adapter and battery profiles inherit previous preferences for timers, lid behavior, display, dimming, hotspot, status and shortcuts. Editing the inactive profile does not activate it.
+- Power changes apply the matching profile within about three seconds and restart an active countdown with the new duration. Permissions remain shared.
+- Four display modes replace the previous toggles. System shows display sleep delays for both power sources when available. These are distinct from password delays.
+- Lock uses idle seconds, minutes or hours up to 24 hours. Non-system modes request temporary idle lock deferral while Awake is active. Keep On also pauses dimming. Stopping releases requests without changing lock preferences. Manual locks and enforced policies take priority.
+- Appearance previews Ribbon and Arch with a selection dot. Background and card materials follow the app icons.
+
+---
+
+## [v3.1] - 2026-12-16
+
+### 中文更新说明
+
+- 新增「夜环」（默认）和「珠光」，恢复「流风」原方向，保留「晨曦」。原光旋、暮光和极光用户自动使用夜环。
+- 状态栏图标可选光环或拱窗。关闭常醒状态时自动适应菜单栏黑白配色。开启时红色表示关闭，绿色表示开启。隐藏读数旁图标后，仅在显示常醒状态且常醒运行时出现绿点。
+- 常醒可在空闲 1 至 1440 分钟后请求锁屏，默认关闭。系统锁定策略仍有效，无法确认锁屏时显示提示。开盖锁屏独立于保持亮屏。
+- 空闲调暗独立于保持亮屏。保持不熄屏、不锁屏时暂停空闲锁屏与调暗，关闭后恢复原偏好。常醒菜单可滚动。
+
+### English Release Notes
+
+- Night is the new default, including for retired icons. Pearl, Breeze in its original orientation and Sunrise are available.
+- Choose Ribbon or Arch. Status tint is red when off and green when on, or monochrome when disabled. Hidden reading icons show a green dot only while status and Awake are both on.
+- Optional idle lock requests a lock after 1–1440 minutes. System policies remain in effect. Unconfirmed locks show a warning. Lid-open lock works independently.
+- Keep Screen Awake pauses app idle locking and dimming without discarding preferences. Long Awake panels scroll.
+
+---
+
+## [v3.0] - 2026-12-16
+
+### 中文更新说明
+
+- 默认应用图标改为「流风」，外观设置新增「晨曦」「光旋」，保留「暮光」「极光」。快速切换时按选择顺序更新图标。
+- 温湿度等读数旁的状态点改为 10 点宽的常醒图标。关闭时为白色，开启时为绿色。外观与常醒页共用同一开关。
+- 读数数量异常时保留上次完整读数并标记离线，防止写入历史记录时越界。
+- 合盖传感器短暂读取失败时保留最近一次有效状态。常醒轮询复用同一次采样，避免重复访问硬件。
+
+### English Release Notes
+
+- Breeze is the new default. Sunrise, Spectrum, Twilight and Aurora remain available in Appearance. Icon changes are applied in order.
+- A 10-point icon replaces the dot beside menu readings. White means off and green means Awake is on. Appearance and Awake share one toggle.
+- Incomplete samples now mark the device offline and preserve the last complete readings without indexing past the input.
+- Keep the last confirmed lid state across missing samples and reuse one hardware reading per Awake poll.
+
+---
+
+## [v2.10] - 2026-12-15
+
+### 中文更新说明
+
+- 状态栏新增「仅显示图标」，首次使用时默认选中。常醒关闭时拱窗图标为白色，开启时变为绿色，无需额外状态点。升级保留原有读数选择。
+- 移除状态栏窗口重复叠加的边缘材质，修复深浅主题下的黑白色块。长设置页仅在滚动区边缘渐隐，右侧为滚动条留出独立空间。
+- 常醒页将「系统行为与扩展」移至「定时关闭」下方，快捷键设置放在最后。
+
+### English Release Notes
+
+- Icon Only is the default for new installs. The arch turns from white to green when Awake is active, replacing the LED in this mode. Existing reading preferences are preserved.
+- Removed overlapping materials that caused dark and light bands in the menu panel. Long settings panes fade at the scroll edges and reserve space for the scroll bar.
+- Moved System Behavior & Extras below the Awake timer and placed keyboard shortcuts last.
+
+---
+
+## [v2.9] - 2026-12-15
+
+### 中文更新说明
+
+- 状态栏窗口同步应用原生窗口和页面的主题。切换深色时背景、文字与控件同步更新，关闭同步后恢复跟随系统。
+- 状态栏的连接、外观、其他、关于四页按内容重新计算高度。添加设备或展开选项时自动调整，超过屏幕可用高度才需要滚动。
+- 状态栏、独立窗口、趋势图、更新日志、赞助与流量弹窗共用渐变模糊边缘。强度沿用「外观」中的遮罩设置，指标详情增加毛玻璃底层和圆角裁切。
+- 在「其他 → 顶部标签页」按住双横线拖动排序，支持跨两行移动。保留隐藏开关、最后一页保护和恢复默认。
+- 空气卡片、悬浮趋势和指标详情共用状态标识。黄色和红色标识持续轻柔扩散，绿色保持静止。图表圆点仅在黄色时扩散。过期或暂停时停止提醒，减弱动态效果时使用静态描边。
+- 修复部分二级窗口第一次拖动无响应的问题。可从标题区域拖动，关闭按钮和图表保留各自操作。
+- 刘海外观下新增「预览效果」，默认关闭。打开外观设置不再自动展开刘海。离开外观页后结束预览，正常悬停行为不变。
+
+### English Release Notes
+
+- Apply the selected theme to the menu window and its content. Turning sync off restores the system appearance.
+- Size each menu settings page to its content, including expanded forms. Scroll only when the available screen height is exceeded.
+- Share adjustable gradient edge blur across the menu, main window, charts, changelog, support and traffic panels. Metric details use a frosted backdrop and rounded clipping.
+- Drag the two-line handles to reorder tabs across one or two rows. Visibility controls, last-tab protection and reset remain available.
+- Cards and detail charts share status badges. Amber and red badges pulse continuously. Only amber chart points pulse. Stale or paused data stops the animation. Reduce Motion uses static outlines.
+- Handle first-click dragging in floating window headers while keeping close buttons and charts interactive.
+- Notch preview is now opt-in under Notch Appearance. Leaving Appearance ends the preview. Normal hover behavior is unchanged.
+
+---
+
+## [v2.8] - 2026-12-15
+
+### 中文更新说明
+
+- 独立窗口的上下边缘更通透。遮罩强度默认 56%，可在「设置 → 外观」中调到 0% 至 100%。拖动时即时预览，0% 关闭额外遮罩。
+- 刘海左上角用状态灯和「常醒」文字替代闪电，点击仍可开关常醒。移除中间重复的常醒和倒计时徽标，给设备名称、流量和更新时间留出空间。
+- 空闲目标亮度从 0% 到 100% 共 11 个刻度，每 10% 吸附一次。原有亮度就近对齐，0% 仍表示关闭背光。
+- 状态栏和独立窗口的设置入口改为退出键左侧的圆形齿轮。再点一次可返回原页面。若原页面已隐藏，则回到第一个可见页。
+- 在「设置 → 其他 → 顶部标签页」用上下箭头调整顺序，用开关隐藏页面。至少保留一个标签，隐藏页面不会关闭监测。「恢复默认」重新显示空气、常醒、流量。
+- 空气卡片出现「建议通风」或高等级提示时，徽标外缘轻柔扩散两次。过期读数不触发，开启系统「减弱动态效果」时使用静态描边。
+- 主题选择器支持点击和拖动。玻璃滑块在太阳与月亮之间滑动，中途经过一圈暖光。左侧显示器按钮可切回跟随系统。
+- 独立窗口「设置 → 外观」新增主题同步，默认开启。在任一窗口修改主题都会同步。关闭后状态栏窗口跟随系统并隐藏主题选择器。
+- 拖动标题可移动更新日志、赞助窗口、空气指标详情和悬浮趋势图。流量告警、配额编辑与清空历史确认改用可移动窗口，清空仍需单独确认。
+
+### English Release Notes
+
+- The main window now has lighter edges. In Settings → Appearance, adjust edge shading from 0% to 100% with live feedback. The default is 56%.
+- The top-left notch switch now pairs the status light with Awake. Removing the duplicate center badge and countdown leaves more room for the device, traffic and timestamp.
+- Idle brightness snaps to 11 stops in 10% increments. Existing values round to the nearest stop. Zero still turns off the backlight.
+- Both windows now have a round settings button to the left of Quit. Click again to return to the prior tab or the first visible tab if it was hidden.
+- Use the arrows and switches in Settings → Other → Top Tabs to reorder or hide tabs. One must stay visible. Hiding does not disable monitoring. Reset restores Air, Awake and Traffic.
+- Ventilation advice and high-level badges pulse twice. Stale readings do not animate. Reduce Motion replaces the pulse with a static outline.
+- Click or drag to switch between sun and moon through a warm halo. The display button restores the system appearance.
+- Theme sync is on by default. Changes in either window apply to both. Turn sync off in the main window to hide the menu bar picker and follow the system there.
+- Drag the headers of the changelog, support window, metric details and hover chart. Traffic alerts, quota editing and history confirmation now use movable panels. Clearing still requires confirmation.
+
+---
+
+## [v2.7] - 2026-12-15
+
+保留已有的系统睡眠设置，按顺序处理合盖开关。修复流量监测重启、退出保存、跨日统计和暂停空气监测后的数据写入问题。后台查询流量历史并复用窗口模糊遮罩。构建时校验双架构，安装助手时检查签名和摘要。
+
+Preserve pre-existing sleep settings and serialize lid changes. Fix traffic restarts, final writes, midnight accounting and late air readings. Query traffic history in the background and reuse window masks. Verify both architectures during packaging and check the helper signature and digest at install time.
+
+---
+
 ## [v2.6] - 2026-12-15
 
 ### 中文更新说明

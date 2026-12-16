@@ -29,6 +29,23 @@ enum TrafficExportFormat {
     case json
 }
 
+// Stop the producer first, then drain queued frames even if the main run loop is exiting.
+private final class SampleInbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames: [TrafficSampleFrame] = []
+    func append(_ frame: TrafficSampleFrame) {
+        lock.lock()
+        defer { lock.unlock() }
+        frames.append(frame)
+    }
+    func take() -> [TrafficSampleFrame] {
+        lock.lock()
+        defer { lock.unlock() }
+        defer { frames = [] }
+        return frames
+    }
+}
+
 @MainActor
 final class TrafficManager: ObservableObject {
     // Route 3 Decoupled Engines
@@ -37,8 +54,16 @@ final class TrafficManager: ObservableObject {
     private let store: TrafficStore?
 
     // Navigation & Filter State
-    @Published var subTab: TrafficSubTab = .overview
-    @Published var analysisDimension: TrafficAnalysisDimension = .apps
+    @Published var subTab: TrafficSubTab = .overview {
+        didSet { if subTab == .analysis { refreshAnalysis() } }
+    }
+    @Published var analysisDimension: TrafficAnalysisDimension = .apps {
+        didSet {
+            if analysisDimension == .hosts && selectedAnalysisAppID != nil {
+                selectedAnalysisAppID = nil
+            }
+        }
+    }
     @Published var analysisChartMode: TrafficChartMode = .curve
     @Published var analysisRange: TrafficTimeRange = .thisMonth {
         didSet { refreshAnalysis() }
@@ -58,7 +83,7 @@ final class TrafficManager: ObservableObject {
     // Live Telemetry (1s tick)
     @Published var monitoringEnabled: Bool {
         didSet {
-            UserDefaults.standard.set(monitoringEnabled, forKey: Self.monitoringEnabledKey)
+            defaults.set(monitoringEnabled, forKey: Self.monitoringEnabledKey)
             if monitoringEnabled {
                 startMonitoring()
             } else {
@@ -104,34 +129,45 @@ final class TrafficManager: ObservableObject {
     // Batched DB Write Buffers
     private var pendingAppDeltas: [String: TrafficBucketDelta] = [:]
     private var pendingHostDeltas: [String: TrafficHostDelta] = [:]
+    private var inbox = SampleInbox()
+    private var pendingTime: Date?
     private var ticksSinceFlush = 0
     private var ticksSinceDashboardRefresh = 0
     private var highUploadStreakSeconds = 0
     private var alertCooldowns: [String: Date] = [:]
-    private var terminationObserver: NSObjectProtocol?
+    private final class Observer {
+        var token: NSObjectProtocol?
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+    }
+    private let terminationObserver = Observer()
 
     private static let quotaDefaultsKey = "SkylightTrafficQuotaConfig"
     private static let rulesDefaultsKey = "SkylightTrafficRules"
     private static let monitoringEnabledKey = "SkylightTrafficMonitoringEnabled"
+    private let defaults: UserDefaults
+    private var storedNetworkNames: [String: String] = [:]
 
     init(
         collector: TrafficCollectorEngine = UserSpaceTrafficCollector(),
         controlEngine: TrafficControlEngine = UserSpaceTrafficControlEngine(),
-        store: TrafficStore? = TrafficStore()
+        store: TrafficStore? = TrafficStore(),
+        initiallyEnabled: Bool? = nil,
+        defaults: UserDefaults = .standard
     ) {
         self.collector = collector
         self.controlEngine = controlEngine
         self.store = store
-        self.monitoringEnabled = UserDefaults.standard.object(forKey: Self.monitoringEnabledKey) as? Bool ?? true
+        self.defaults = defaults
+        self.monitoringEnabled = initiallyEnabled ?? defaults.object(forKey: Self.monitoringEnabledKey) as? Bool ?? true
 
-        if let data = UserDefaults.standard.data(forKey: Self.quotaDefaultsKey),
+        if let data = defaults.data(forKey: Self.quotaDefaultsKey),
            let decoded = try? JSONDecoder().decode(TrafficQuotaConfig.self, from: data) {
             self.quota = decoded
         } else {
             self.quota = TrafficQuotaConfig()
         }
 
-        if let data = UserDefaults.standard.data(forKey: Self.rulesDefaultsKey),
+        if let data = defaults.data(forKey: Self.rulesDefaultsKey),
            let decoded = try? JSONDecoder().decode([TrafficRule].self, from: data) {
             self.rules = decoded
         }
@@ -142,26 +178,12 @@ final class TrafficManager: ObservableObject {
             RealtimeSpeedPoint(id: now.addingTimeInterval(Double(offset - 59)), downBps: 0, upBps: 0)
         }
 
-        self.collector.onSample = { [weak self] frame in
-            Task { @MainActor [weak self] in
-                self?.handleSample(frame)
-            }
-        }
-
-        terminationObserver = NotificationCenter.default.addObserver(
+        terminationObserver.token = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.shutdown()
-            }
-        }
-    }
-
-    deinit {
-        if let observer = terminationObserver {
-            NotificationCenter.default.removeObserver(observer)
+            MainActor.assumeIsolated { self?.shutdown() }
         }
     }
 
@@ -169,13 +191,26 @@ final class TrafficManager: ObservableObject {
         guard monitoringEnabled, !isRunning else { return }
         isRunning = true
         refreshAllSnapshots()
+        let session = SampleInbox()
+        inbox = session
+        collector.onSample = { [weak self] frame in
+            session.append(frame)
+            Task { @MainActor [weak self] in
+                guard let self, self.isRunning, self.inbox === session else { return }
+                for sample in session.take() { self.handleSample(sample) }
+            }
+        }
         collector.start()
         requestNotificationPermissionIfAvailable()
     }
 
     func stopMonitoring() {
-        flushPendingToStore(sync: true)
         collector.stop()
+        collector.onSample = nil
+        for frame in inbox.take() { handleSample(frame) }
+        flushPendingToStore(sync: true)
+        ticksSinceFlush = 0
+        ticksSinceDashboardRefresh = 0
         isRunning = false
         liveDownloadBps = 0
         liveUploadBps = 0
@@ -198,23 +233,36 @@ final class TrafficManager: ObservableObject {
         let lanDownBps = Double(frame.lanRxBytes) / elapsed
         let lanUpBps = Double(frame.lanTxBytes) / elapsed
 
-        liveDownloadBps = downBps
-        liveUploadBps = upBps
-        liveLanDownloadBps = lanDownBps
-        liveLanUploadBps = lanUpBps
-        activeProcesses = frame.activeProcesses
+        if liveDownloadBps != downBps { liveDownloadBps = downBps }
+        if liveUploadBps != upBps { liveUploadBps = upBps }
+        if liveLanDownloadBps != lanDownBps { liveLanDownloadBps = lanDownBps }
+        if liveLanUploadBps != lanUpBps { liveLanUploadBps = lanUpBps }
+        if activeProcesses != frame.activeProcesses { activeProcesses = frame.activeProcesses }
 
-        if frame.network.id != currentNetwork.id || frame.network.name != currentNetwork.name {
-            store?.upsertNetwork(frame.network)
-            knownNetworks = store?.networks() ?? [frame.network]
+        var resolvedNetwork = frame.network
+        if let customName = storedNetworkNames[resolvedNetwork.id], !customName.isEmpty {
+            resolvedNetwork.name = customName
         }
-        currentNetwork = frame.network
+        if resolvedNetwork.id != currentNetwork.id {
+            store?.upsertNetwork(resolvedNetwork)
+            refreshMetadata()
+            currentNetwork = resolvedNetwork
+        } else if resolvedNetwork.name != currentNetwork.name || resolvedNetwork.kind != currentNetwork.kind {
+            currentNetwork = resolvedNetwork
+        }
 
-        // Append global rolling history (keep 900s = 15m)
-        globalLiveHistory.append(RealtimeSpeedPoint(id: frame.timestamp, downBps: downBps, upBps: upBps))
-        if globalLiveHistory.count > 900 {
-            globalLiveHistory.removeFirst(globalLiveHistory.count - 900)
+        // Append global rolling history in a single published update (keep 900s = 15m), resetting across large sleep/pause gaps.
+        var nextGlobal = globalLiveHistory
+        if let last = nextGlobal.last, frame.timestamp.timeIntervalSince(last.id) > 15 {
+            nextGlobal = (0..<59).map { offset in
+                RealtimeSpeedPoint(id: frame.timestamp.addingTimeInterval(Double(offset - 59)), downBps: 0, upBps: 0)
+            }
         }
+        nextGlobal.append(RealtimeSpeedPoint(id: frame.timestamp, downBps: downBps, upBps: upBps))
+        if nextGlobal.count > 900 {
+            nextGlobal.removeFirst(nextGlobal.count - 900)
+        }
+        globalLiveHistory = nextGlobal
 
         // Update per-app rolling history for active non-zero apps + currently filtered app
         var frameAppRates: [String: (Double, Double)] = [:]
@@ -226,7 +274,7 @@ final class TrafficManager: ObservableObject {
             frameAppRates[filterID] = (0, 0)
         }
         for (appID, rates) in frameAppRates {
-            var arr = appLiveHistory[appID] ?? []
+            var arr = appLiveHistory.removeValue(forKey: appID) ?? []
             arr.append(RealtimeSpeedPoint(id: frame.timestamp, downBps: rates.0, upBps: rates.1))
             if arr.count > 900 {
                 arr.removeFirst(arr.count - 900)
@@ -242,8 +290,13 @@ final class TrafficManager: ObservableObject {
             }
         }
 
+        // Keep a batch within one SQLite minute, even across midnight.
+        if let pendingTime, Int64(pendingTime.timeIntervalSince1970) / 60 != Int64(frame.timestamp.timeIntervalSince1970) / 60 {
+            flushPendingToStore()
+        }
+        pendingTime = frame.timestamp
         // Accumulate DB deltas
-        for d in frame.appDeltas {
+        for d in frame.appDeltas where d.rxBytes != 0 || d.txBytes != 0 || d.lanRxBytes != 0 || d.lanTxBytes != 0 {
             let key = "\(d.networkID)|\(d.appID)"
             if let old = pendingAppDeltas[key] {
                 pendingAppDeltas[key] = TrafficBucketDelta(
@@ -261,7 +314,7 @@ final class TrafficManager: ObservableObject {
                 pendingAppDeltas[key] = d
             }
         }
-        for h in frame.hostDeltas {
+        for h in frame.hostDeltas where h.rxBytes != 0 || h.txBytes != 0 {
             let key = "\(h.networkID)|\(h.appID)|\(h.host)"
             if let old = pendingHostDeltas[key] {
                 pendingHostDeltas[key] = TrafficHostDelta(
@@ -289,13 +342,14 @@ final class TrafficManager: ObservableObject {
 
         // Periodic UI summary & quota check every 10s
         ticksSinceDashboardRefresh += 1
-        if ticksSinceDashboardRefresh >= 10 {
+        // Preserve one-second counters and alerts. Back off only expensive idle SQL refreshes.
+        let idle = downBps + upBps + lanDownBps + lanUpBps == 0
+        if ticksSinceDashboardRefresh >= (idle ? 30 : 10) {
             ticksSinceDashboardRefresh = 0
-            refreshOverview()
+            refreshOverview(checkQuota: true)
             if subTab == .analysis {
                 refreshAnalysis()
             }
-            evaluateQuotaAlerts()
         }
     }
 
@@ -304,25 +358,37 @@ final class TrafficManager: ObservableObject {
         let hostBatch = Array(pendingHostDeltas.values)
         pendingAppDeltas.removeAll(keepingCapacity: true)
         pendingHostDeltas.removeAll(keepingCapacity: true)
-        guard !appBatch.isEmpty || !hostBatch.isEmpty else { return }
+        let timestamp = pendingTime ?? Date()
+        pendingTime = nil
+        guard !appBatch.isEmpty || !hostBatch.isEmpty else {
+            if sync { store?.drain() }
+            return
+        }
         store?.upsertNetwork(currentNetwork)
-        store?.recordBatch(appDeltas: appBatch, hostDeltas: hostBatch, at: Date(), sync: sync)
+        store?.recordBatch(appDeltas: appBatch, hostDeltas: hostBatch, at: timestamp, sync: sync)
     }
 
     // MARK: - Realtime Filtered Series
 
     func realtimePoints() -> [RealtimeSpeedPoint] {
-        let windowCount = realtimeWindow.rawValue
-        let source: [RealtimeSpeedPoint]
+        let windowSeconds = TimeInterval(realtimeWindow.rawValue)
+        let now = globalLiveHistory.last?.id ?? Date()
+        let cutoff = now.addingTimeInterval(-windowSeconds)
         if let appID = realtimeFilterAppID {
-            source = appLiveHistory[appID] ?? []
-        } else {
-            source = globalLiveHistory
+            let recent = (appLiveHistory[appID] ?? []).filter { $0.id >= cutoff }
+            if recent.isEmpty {
+                return [
+                    RealtimeSpeedPoint(id: cutoff, downBps: 0, upBps: 0),
+                    RealtimeSpeedPoint(id: now, downBps: 0, upBps: 0)
+                ]
+            }
+            if let first = recent.first, first.id.timeIntervalSince(cutoff) > 2 {
+                return [RealtimeSpeedPoint(id: cutoff, downBps: 0, upBps: 0),
+                        RealtimeSpeedPoint(id: first.id.addingTimeInterval(-1), downBps: 0, upBps: 0)] + recent
+            }
+            return recent
         }
-        if source.count <= windowCount {
-            return source
-        }
-        return Array(source.suffix(windowCount))
+        return globalLiveHistory.filter { $0.id >= cutoff }
     }
 
     func filteredLiveSpeed() -> (down: Double, up: Double) {
@@ -353,54 +419,106 @@ final class TrafficManager: ObservableObject {
 
     // MARK: - Dashboard Refresh Queries
 
-    func refreshAllSnapshots() {
-        flushPendingToStore(sync: true)
-        knownNetworks = store?.networks() ?? [currentNetwork]
-        alerts = store?.recentAlerts(limit: 40) ?? []
-        refreshOverview()
-        refreshAnalysis()
+    private let queries = DispatchQueue(label: "local.skylight.traffic.queries", qos: .utility)
+    private var overviewRevision = 0
+    private var analysisRevision = 0
+    private var metadataRevision = 0
+    private var ruleTotals: [UUID: Int64] = [:]
+    private var needsQuotaCheck = false
+
+    private func refreshMetadata() {
+        guard let store else { return }
+        metadataRevision += 1
+        let revision = metadataRevision
+        queries.async { [weak self] in
+            let networks = store.networks()
+            let alerts = store.recentAlerts(limit: 40)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.metadataRevision == revision else { return }
+                self.knownNetworks = networks
+                self.storedNetworkNames = Dictionary(uniqueKeysWithValues: networks.map { ($0.id, $0.name) })
+                if let saved = self.storedNetworkNames[self.currentNetwork.id], !saved.isEmpty, self.currentNetwork.name != saved {
+                    self.currentNetwork.name = saved
+                }
+                self.alerts = alerts
+            }
+        }
     }
 
-    func refreshOverview() {
+    func refreshAllSnapshots() {
+        flushPendingToStore()
+        refreshMetadata()
+        refreshOverview()
+        if subTab == .analysis { refreshAnalysis() }
+    }
+
+    func refreshOverview(checkQuota: Bool = false) {
         guard let store else { return }
+        overviewRevision += 1
+        needsQuotaCheck = needsQuotaCheck || checkQuota
+        let revision = overviewRevision
+        let selected = selectedNetworkID
+        let network = currentNetwork.id
+        let tracked = rules
+        let networkQuota = quota.networkLimitsGB[network] != nil
         let now = Date()
         let cal = Calendar.current
         let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
         let sevenDaysAgo = cal.date(byAdding: .day, value: -6, to: cal.startOfDay(for: now)) ?? now
 
-        monthSummary = store.monthSummary(now: now, networkID: selectedNetworkID)
-        last7Days = store.last7Days(now: now, networkID: selectedNetworkID)
-        topMonthApps = store.topApps(from: monthStart, to: now, networkID: selectedNetworkID, includeProxy: false, limit: 12)
-        recent7DayApps = store.topApps(from: sevenDaysAgo, to: now, networkID: nil, includeProxy: false, limit: 30)
+        queries.async { [weak self] in
+            let summary = store.monthSummary(now: now, networkID: selected)
+            let days = store.last7Days(now: now, networkID: selected)
+            let top = store.topApps(from: monthStart, to: now, networkID: selected, includeProxy: false, limit: 12)
+            let recent = store.topApps(from: sevenDaysAgo, to: now, networkID: nil, includeProxy: false, limit: 30)
+            let global = selected == nil ? summary : store.monthSummary(now: now)
+            let networkBytes = !networkQuota ? 0 : (selected == network ? summary : store.monthSummary(now: now, networkID: network)).totalBytes
+            let totals = tracked.reduce(into: [UUID: Int64]()) { totals, rule in
+                totals[rule.id] = Self.readUsage(for: rule, store: store, now: now)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.overviewRevision == revision else { return }
+                self.ruleTotals = totals
+                self.monthSummary = summary
+                self.last7Days = days
+                self.topMonthApps = top
+                self.recent7DayApps = recent
+                if self.needsQuotaCheck && self.isRunning && network == self.currentNetwork.id {
+                    self.needsQuotaCheck = false
+                    self.evaluateQuotaAlerts(global: global, networkBytes: networkBytes)
+                }
+            }
+        }
     }
 
     func refreshAnalysis() {
-        guard let store else { return }
+        guard let store, subTab == .analysis else { return }
+        analysisRevision += 1
+        let revision = analysisRevision
+        let network = selectedNetworkID
+        let app = selectedAnalysisAppID
         let now = Date()
         let bounds = analysisRange.bounds(now: now)
-        analysisApps = store.topApps(from: bounds.start, to: bounds.end, networkID: selectedNetworkID, includeProxy: false, limit: 100)
-        analysisTimeline = store.timeline(
-            from: bounds.start,
-            to: bounds.end,
-            bucketSeconds: bounds.bucketSeconds,
-            networkID: selectedNetworkID,
-            appID: selectedAnalysisAppID
-        )
-        analysisHeatmap = store.heatmap(now: now, networkID: selectedNetworkID, appID: selectedAnalysisAppID)
-        analysisHosts = store.hostGroups(
-            from: bounds.start,
-            to: bounds.end,
-            networkID: selectedNetworkID,
-            appID: selectedAnalysisAppID,
-            limit: 40
-        )
+        queries.async { [weak self] in
+            let apps = store.topApps(from: bounds.start, to: bounds.end, networkID: network, includeProxy: false, limit: 100)
+            let timeline = store.timeline(from: bounds.start, to: bounds.end, bucketSeconds: bounds.bucketSeconds,
+                                          networkID: network, appID: app)
+            let heatmap = store.heatmap(now: now, networkID: network, appID: app)
+            let hosts = store.hostGroups(from: bounds.start, to: bounds.end, networkID: network, appID: app, limit: 40)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.analysisRevision == revision, self.subTab == .analysis else { return }
+                self.analysisApps = apps
+                self.analysisTimeline = timeline
+                self.analysisHeatmap = heatmap
+                self.analysisHosts = hosts
+            }
+        }
     }
 
     func drillIntoApp(_ appID: String) {
         selectedAnalysisAppID = appID
         analysisDimension = .apps
         subTab = .analysis
-        refreshAnalysis()
     }
 
     func inspectAppRealtime(_ appID: String) {
@@ -411,16 +529,32 @@ final class TrafficManager: ObservableObject {
     func renameNetwork(id: String, newName: String) {
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        storedNetworkNames[id] = trimmed
         store?.renameNetwork(id: id, name: trimmed)
-        knownNetworks = store?.networks() ?? knownNetworks
+        refreshMetadata()
         if currentNetwork.id == id {
             currentNetwork.name = trimmed
         }
     }
 
+    func pruneHistory(before cutoff: Int64, compact: Bool) async -> Bool {
+        flushPendingToStore()
+        guard let store else { return true }
+        return await Task.detached(priority: .utility) {
+            store.prune(before: cutoff, compact: compact)
+        }.value
+    }
+
     func clearAllHistory() {
+        _ = inbox.take()
         pendingAppDeltas.removeAll()
         pendingHostDeltas.removeAll()
+        analysisRevision += 1
+        analysisApps = []
+        analysisTimeline = []
+        analysisHeatmap = []
+        analysisHosts = []
+        alertCooldowns.removeAll()
         store?.clearHistory()
         unreadAlertCount = 0
         refreshAllSnapshots()
@@ -460,8 +594,10 @@ final class TrafficManager: ObservableObject {
     }
 
     func usageBytes(for rule: TrafficRule) -> Int64 {
-        guard let store else { return 0 }
-        let now = Date()
+        ruleTotals[rule.id] ?? 0
+    }
+
+    nonisolated private static func readUsage(for rule: TrafficRule, store: TrafficStore, now: Date) -> Int64 {
         let cal = Calendar.current
         let start: Date
         switch rule.period {
@@ -474,12 +610,6 @@ final class TrafficManager: ObservableObject {
         }
         return store.appTotal(appID: rule.appID, start: start, end: now)
     }
-
-    func networkMonthlyUsageBytes(networkID: String) -> Int64 {
-        store?.monthSummary(now: Date(), networkID: networkID).totalBytes ?? 0
-    }
-
-    // MARK: - Alerts Engine
 
     private func evaluateAbnormalUpload(upBps: Double, frame: TrafficSampleFrame) {
         guard quota.abnormalUploadEnabled else {
@@ -515,29 +645,29 @@ final class TrafficManager: ObservableObject {
         }
     }
 
-    private func evaluateQuotaAlerts() {
+    private func evaluateQuotaAlerts(global: TrafficMonthSummary, networkBytes: Int64) {
         let ratio = max(0.1, min(1.0, quota.alertThresholdPercent / 100.0))
 
         if quota.monthlyEnabled && quota.monthlyLimitGB > 0 {
-            let limitBytes = Int64(quota.monthlyLimitGB * 1_000_000_000.0)
-            let used = store?.monthSummary(now: Date(), networkID: nil).totalBytes ?? monthSummary.totalBytes
+            let limitBytes = TrafficFormatter.quotaBytes(quota.monthlyLimitGB)
+            let used = global.totalBytes
             checkQuotaThreshold(key: "quota_month", label: L10n.t("本月总流量", "Monthly Total"), used: used, limit: limitBytes, ratio: ratio)
         }
         if quota.weeklyEnabled && quota.weeklyLimitGB > 0 {
-            let limitBytes = Int64(quota.weeklyLimitGB * 1_000_000_000.0)
-            let used = store?.monthSummary(now: Date(), networkID: nil).weekBytes ?? monthSummary.weekBytes
+            let limitBytes = TrafficFormatter.quotaBytes(quota.weeklyLimitGB)
+            let used = global.weekBytes
             checkQuotaThreshold(key: "quota_week", label: L10n.t("近 7 天流量", "Weekly Total"), used: used, limit: limitBytes, ratio: ratio)
         }
         if quota.dailyEnabled && quota.dailyLimitGB > 0 {
-            let limitBytes = Int64(quota.dailyLimitGB * 1_000_000_000.0)
-            let used = store?.monthSummary(now: Date(), networkID: nil).todayBytes ?? monthSummary.todayBytes
+            let limitBytes = TrafficFormatter.quotaBytes(quota.dailyLimitGB)
+            let used = global.todayBytes
             checkQuotaThreshold(key: "quota_day", label: L10n.t("今日流量", "Daily Total"), used: used, limit: limitBytes, ratio: ratio)
         }
 
         // Per-network limit
         if let netLimitGB = quota.networkLimitsGB[currentNetwork.id], netLimitGB > 0 {
-            let limitBytes = Int64(netLimitGB * 1_000_000_000.0)
-            let used = networkMonthlyUsageBytes(networkID: currentNetwork.id)
+            let limitBytes = TrafficFormatter.quotaBytes(netLimitGB)
+            let used = networkBytes
             checkQuotaThreshold(
                 key: "quota_net:\(currentNetwork.id)",
                 label: "\(currentNetwork.name) (\(L10n.t("本月", "Month")))",
@@ -549,7 +679,7 @@ final class TrafficManager: ObservableObject {
 
         // Per-app quota rules
         for rule in rules where rule.enabled && rule.kind == .quotaAlert && rule.limitGB > 0 {
-            let limitBytes = Int64(rule.limitGB * 1_000_000_000.0)
+            let limitBytes = TrafficFormatter.quotaBytes(rule.limitGB)
             let used = usageBytes(for: rule)
             checkQuotaThreshold(
                 key: "quota_app:\(rule.id.uuidString)",
@@ -603,7 +733,7 @@ final class TrafficManager: ObservableObject {
         alertCooldowns[cooldownKey] = now
         store?.recordAlert(kind: kind, title: title, detail: detail, appID: appID, valueBytes: valueBytes, at: now)
         unreadAlertCount += 1
-        alerts = store?.recentAlerts(limit: 40) ?? alerts
+        refreshMetadata()
         sendSystemNotification(title: title, body: detail)
     }
 
@@ -625,7 +755,7 @@ final class TrafficManager: ObservableObject {
     // MARK: - Export
 
     func exportData(format: TrafficExportFormat) {
-        flushPendingToStore(sync: true)
+        flushPendingToStore()
         guard let store else { return }
         let bounds = analysisRange.bounds(now: Date())
         let panel = NSSavePanel()
@@ -643,13 +773,16 @@ final class TrafficManager: ObservableObject {
         panel.canCreateDirectories = true
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            switch format {
-            case .csv:
-                let csv = store.exportCSV(from: bounds.start, to: bounds.end, networkID: self.selectedNetworkID)
-                try? csv.write(to: url, atomically: true, encoding: .utf8)
-            case .json:
-                if let data = store.exportJSON(from: bounds.start, to: bounds.end, networkID: self.selectedNetworkID) {
-                    try? data.write(to: url)
+            let network = self.selectedNetworkID
+            self.queries.async {
+                switch format {
+                case .csv:
+                    let csv = store.exportCSV(from: bounds.start, to: bounds.end, networkID: network)
+                    try? csv.write(to: url, atomically: true, encoding: .utf8)
+                case .json:
+                    if let data = store.exportJSON(from: bounds.start, to: bounds.end, networkID: network) {
+                        try? data.write(to: url)
+                    }
                 }
             }
         }
@@ -659,13 +792,14 @@ final class TrafficManager: ObservableObject {
 
     private func saveQuotaConfig() {
         if let data = try? JSONEncoder().encode(quota) {
-            UserDefaults.standard.set(data, forKey: Self.quotaDefaultsKey)
+            defaults.set(data, forKey: Self.quotaDefaultsKey)
         }
     }
 
     private func saveRules() {
+        refreshOverview()
         if let data = try? JSONEncoder().encode(rules) {
-            UserDefaults.standard.set(data, forKey: Self.rulesDefaultsKey)
+            defaults.set(data, forKey: Self.rulesDefaultsKey)
         }
     }
 }

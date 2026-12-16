@@ -43,6 +43,11 @@ enum RefreshUnit: String, CaseIterable, Identifiable {
         case .days: return L10n.t("天", "d")
         }
     }
+    func interval(_ value: Int) -> Int {
+        let cap = 30 * 86400
+        return min(cap / multiplier, max(1, value)) * multiplier
+    }
+
     var multiplier: Int {
         switch self {
         case .seconds: return 1
@@ -100,6 +105,9 @@ struct LANEndpoint: Identifiable, Codable, Equatable, Hashable {
         if urlString.hasPrefix("http://") {
             return String(urlString.dropFirst("http://".count))
         }
+        if urlString.hasPrefix("https://") {
+            return String(urlString.dropFirst("https://".count))
+        }
         return urlString
     }
 }
@@ -155,24 +163,18 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 }
 
 enum AppIconChoice: String, CaseIterable, Identifiable {
-    case warm
-    case aurora
-
+    case night, pearl, breeze, sunrise
     var id: Self { self }
-
     var title: String {
         switch self {
-        case .warm: return L10n.t("暮光（默认）", "Twilight (Default)")
-        case .aurora: return L10n.t("极光", "Aurora")
+        case .night: return L10n.t("夜环（默认）", "Night (Default)")
+        case .pearl: return L10n.t("珠光", "Pearl")
+        case .breeze: return L10n.t("流风", "Breeze")
+        case .sunrise: return L10n.t("晨曦", "Sunrise")
         }
     }
 
-    private var resourceName: String {
-        switch self {
-        case .warm: return "AppIcon-warm"
-        case .aurora: return "AppIcon-aurora"
-        }
-    }
+    private var resourceName: String { "AppIcon-\(rawValue)" }
 
     @MainActor private static var imageCache: [AppIconChoice: NSImage] = [:]
 
@@ -188,16 +190,10 @@ enum AppIconChoice: String, CaseIterable, Identifiable {
     }
 
     @MainActor
-    func applyToApplication(persistBundleIcon: Bool) {
+    func applyToApplication(persistBundleIcon _: Bool) {
+        // Apply only to the running application instance; never write Icon\r into the signed .app bundle.
         guard let iconImage = image else { return }
         NSApp.applicationIconImage = iconImage
-        guard persistBundleIcon else { return }
-        let bundlePath = Bundle.main.bundlePath
-        guard bundlePath.hasSuffix(".app") else { return }
-        let customIcon: NSImage? = (self == .warm) ? nil : (iconImage.copy() as? NSImage)
-        DispatchQueue.global(qos: .utility).async {
-            NSWorkspace.shared.setIcon(customIcon, forFile: bundlePath, options: [])
-        }
     }
 }
 struct Reading {
@@ -230,14 +226,40 @@ struct LocalSnapshot {
     let readings: [Reading]
 }
 
+private final class SensorSession: NSObject, URLSessionTaskDelegate {
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 8
+        return URLSession(configuration: config, delegate: SensorSession(), delegateQueue: nil)
+    }()
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 func fetch(_ base: URL) async -> LocalSnapshot? {
     var request = URLRequest(url: base.appendingPathComponent("api/v1/command"), timeoutInterval: 4)
     request.httpMethod = "POST"
     for binary in [false, true] {
+        guard !Task.isCancelled else { return nil }
         request.setValue(binary ? "application/msgpack" : "application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = statusQuery(String(UUID().uuidString.prefix(12)), binary: binary)
         do {
-            let (data, _) = try await URLSession.shared.data(for: request)
+            let (bytes, response) = try await SensorSession.session.bytes(for: request)
+            defer { bytes.task.cancel() }
+            let limit = 512 * 1024
+            guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  http.expectedContentLength <= limit else { continue }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { return nil }
+                data.append(byte)
+            }
             guard let decoded = decodeDeviceObject(data), let readings = readingsFromObject(decoded.object) else {
                 continue
             }
@@ -246,19 +268,62 @@ func fetch(_ base: URL) async -> LocalSnapshot? {
             let id = deviceID(identity["device_id"] as? String ?? identity["mac"] as? String)
             return LocalSnapshot(deviceID: id, readings: readings)
         } catch {
-            return nil
+            if Task.isCancelled { return nil }
+            continue
         }
     }
     return nil
 }
 
+private func isAllowedLANHost(_ rawHost: String) -> Bool {
+    let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+    guard !host.isEmpty, host != "localhost" else { return false }
+    var v4 = in_addr()
+    if inet_pton(AF_INET, host, &v4) == 1 {
+        let addr = UInt32(bigEndian: v4.s_addr)
+        let b0 = (addr >> 24) & 0xFF
+        let b1 = (addr >> 16) & 0xFF
+        if b0 == 10 { return true } // 10.0.0.0/8
+        if b0 == 172 && (16...31).contains(b1) { return true } // 172.16.0.0/12
+        if b0 == 192 && b1 == 168 { return true } // 192.168.0.0/16
+        if b0 == 100 && (64...127).contains(b1) { return true } // 100.64.0.0/10 (CGNAT / VPN)
+        return false
+    }
+    var v6 = in6_addr()
+    let strippedV6 = host.split(separator: "%", maxSplits: 1).first.map(String.init) ?? host
+    if inet_pton(AF_INET6, strippedV6, &v6) == 1 {
+        let bytes = withUnsafeBytes(of: v6) { Array($0) }
+        guard bytes.count == 16 else { return false }
+        let isULA = (bytes[0] & 0xFE) == 0xFC // fc00::/7
+        let isLinkLocal = bytes[0] == 0xFE && (bytes[1] & 0xC0) == 0x80 // fe80::/10
+        return isULA || isLinkLocal
+    }
+    let clean = host.hasSuffix(".") ? String(host.dropLast()) : host
+    guard !clean.isEmpty, clean != "localhost" else { return false }
+    let localSuffixes = [".local", ".lan", ".home", ".home.arpa", ".internal"]
+    if localSuffixes.contains(where: { clean.hasSuffix($0) }) { return true }
+    // Allow single-label LAN hostnames (e.g. "daikin-sensor")
+    return !clean.contains(".")
+}
+
 func server(_ input: String) -> URL? {
     let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
     let address = trimmed.contains("://") ? trimmed : "http://" + trimmed
-    guard let parts = URLComponents(string: address), ["http","https"].contains(parts.scheme),
-          let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
+    guard var parts = URLComponents(string: address),
+          let rawScheme = parts.scheme?.lowercased(),
+          ["http", "https"].contains(rawScheme),
+          let rawHost = parts.host, !rawHost.isEmpty,
+          isAllowedLANHost(rawHost),
+          parts.user == nil, parts.password == nil,
           parts.path.isEmpty || parts.path == "/", parts.query == nil, parts.fragment == nil
     else { return nil }
+    parts.scheme = rawScheme
+    parts.host = rawHost.lowercased()
+    parts.path = ""
+    if (rawScheme == "http" && parts.port == 80) || (rawScheme == "https" && parts.port == 443) {
+        parts.port = nil
+    }
     return parts.url
 }
 
@@ -307,6 +372,8 @@ struct DeviceDisplay {
 
     mutating func update(_ values: [Reading]?, source: String, fresh: Bool, unavailable: String,
                          interval: Int, now: Date = Date(), isLAN: Bool = false) {
+        // Reject incomplete frames before indexing or replacing the last complete readings.
+        let values = values?.count == history.count ? values : nil
         for index in history.indices {
             history[index].record(fresh ? values?[index].number : nil, at: now, interval: interval)
         }
@@ -338,7 +405,6 @@ struct DeviceDisplay {
     private static let lanEndpointsKey = "lanEndpoints"
     private static let dataSourceKey = "dataSourceChoice"
     private static let lastCloudUsernameKey = "lastCloudUsername"
-    private static let fallbackDefaultUsername = "W-H-Chen"
 
     @Published private(set) var lanEntries: [LANEndpoint] = []
     @Published private(set) var lanOnline: [String: Bool] = [:]
@@ -354,12 +420,13 @@ struct DeviceDisplay {
     @Published var isAddingCloud = false
     @Published var cloudDraftNode: CloudNode = .china
     @Published var cloudDraftUsername = ""
-    @Published var cloudUsingDefaultUsername = true
+    @Published var cloudUsingDefaultUsername = false
     @Published var cloudDraftPassword = ""
     @Published var cloudAddingBusy = false
     @Published var cloudError = ""
-    @Published private(set) var defaultCloudUsername: String = Meter.fallbackDefaultUsername
+    @Published private(set) var defaultCloudUsername: String = ""
 
+    private var polling: Task<Void, Never>?
     @Published var airEnabled: Bool = UserDefaults.standard.object(forKey: "airMonitoringEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(airEnabled, forKey: "airMonitoringEnabled")
@@ -369,6 +436,8 @@ struct DeviceDisplay {
             } else {
                 ticker?.invalidate()
                 ticker = nil
+                polling?.cancel()
+                polling = nil
                 busy = false
                 cloudStatus = ""
             }
@@ -378,10 +447,19 @@ struct DeviceDisplay {
     let traffic = TrafficManager()
     @Published private(set) var devices: [String: DeviceDisplay] = [:]
     @Published private(set) var preferred = UserDefaults.standard.string(forKey: "selectedSensor")
-    @Published var activeTab: AppTab = .air
+    @Published var tabLayout = TabLayout(UserDefaults.standard.array(forKey: "topTabLayout") as? [Int] ?? []) {
+        didSet {
+            UserDefaults.standard.set(tabLayout.encoded, forKey: "topTabLayout")
+            if !editing && !tabLayout.visible.contains(activeTab) { setActiveTab(returnTab) }
+        }
+    }
+    private var previousTab: AppTab = .air
+    var returnTab: AppTab { tabLayout.visible.contains(previousTab) ? previousTab : (tabLayout.visible.first ?? .air) }
+    func toggleSettings() { setActiveTab(editing ? returnTab : .settings) }
+    @Published private(set) var activeTab: AppTab = .air
     var editing: Bool {
         get { activeTab == .settings }
-        set { activeTab = newValue ? .settings : .air }
+        set { setEditing(newValue) }
     }
     @Published var busy = false
     @Published private(set) var cloudStatus = ""
@@ -394,13 +472,15 @@ struct DeviceDisplay {
     }
     @Published var customRefreshText = UserDefaults.standard.string(forKey: "customRefreshText") ?? "15" {
         didSet {
-            let filtered = customRefreshText.filter(\.isNumber)
+            let filtered = customRefreshText.filter { $0.isASCII && $0.isNumber }
             if filtered != customRefreshText {
                 customRefreshText = filtered
                 return
             }
-            UserDefaults.standard.set(customRefreshText, forKey: "customRefreshText")
-            if customRefreshMode { applyCustomRefresh() }
+            if let raw = Int(filtered), raw > 0 {
+                UserDefaults.standard.set(filtered, forKey: "customRefreshText")
+                if customRefreshMode { applyCustomRefresh() }
+            }
         }
     }
     @Published var customRefreshUnit = RefreshUnit(rawValue: UserDefaults.standard.string(forKey: "customRefreshUnit") ?? "") ?? .seconds {
@@ -411,13 +491,13 @@ struct DeviceDisplay {
     }
     @Published private(set) var historyRevision = 0
     @Published var overviewRange: HistoryRange = .day
-    @Published var detail: MetricDetailTarget?
-    @Published var menuReading = MenuReading(rawValue: UserDefaults.standard.string(forKey: "menuReading") ?? "") ?? .co2 {
+    @Published var menuReading = MenuReading.preference(UserDefaults.standard.string(forKey: "menuReading")) {
         didSet { UserDefaults.standard.set(menuReading.rawValue, forKey: "menuReading") }
     }
     @Published var notchEnabled = UserDefaults.standard.object(forKey: "notchEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notchEnabled, forKey: "notchEnabled") }
     }
+    @Published var notchPreview = false
     @Published var notchStyle = NotchStyle(rawValue: UserDefaults.standard.string(forKey: "notchStyle") ?? "") ?? .gradient {
         didSet { UserDefaults.standard.set(notchStyle.rawValue, forKey: "notchStyle") }
     }
@@ -427,10 +507,13 @@ struct DeviceDisplay {
     @Published var notchShowTraffic = UserDefaults.standard.object(forKey: "notchShowTraffic") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notchShowTraffic, forKey: "notchShowTraffic") }
     }
-    @Published var showMenuBarIcon = UserDefaults.standard.bool(forKey: "showMenuBarIcon") {
-        didSet { UserDefaults.standard.set(showMenuBarIcon, forKey: "showMenuBarIcon") }
+    @Published var ribbonIcon = UserDefaults.standard.object(forKey: "ribbonIcon") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(ribbonIcon, forKey: "ribbonIcon") }
     }
-    @Published var appIcon = AppIconChoice(rawValue: UserDefaults.standard.string(forKey: "appIcon") ?? "") ?? .warm {
+    @Published var showReadingIcon = UserDefaults.standard.object(forKey: "showReadingIcon") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showReadingIcon, forKey: "showReadingIcon") }
+    }
+    @Published var appIcon = AppIconChoice(rawValue: UserDefaults.standard.string(forKey: "appIcon") ?? "") ?? .night {
         didSet {
             UserDefaults.standard.set(appIcon.rawValue, forKey: "appIcon")
             appIcon.applyToApplication(persistBundleIcon: true)
@@ -446,28 +529,52 @@ struct DeviceDisplay {
     ) ?? .liquid {
         didSet { UserDefaults.standard.set(awakeCardStyle.rawValue, forKey: "awakeCardStyle") }
     }
-    @Published var settingsCategory: SettingsCategory = .connection
+    @Published var settingsCategory: SettingsCategory = .connection {
+        didSet {
+            if settingsCategory != .appearance { notchPreview = false }
+            if settingsCategory != .connection && !cloudAddingBusy {
+                cloudDraftPassword = ""
+            }
+        }
+    }
     static let defaultLiquidDarkening = 0.70
     static let defaultLiquidBlur = 0.10
     static let defaultLiquidHalo = 0.70
+
+    private var sliderPersistWorkItem: DispatchWorkItem?
+    private func scheduleSliderPersist() {
+        sliderPersistWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let defaults = UserDefaults.standard
+                defaults.set(self.liquidDarkening, forKey: "liquidDarkening")
+                defaults.set(self.liquidBlur, forKey: "liquidBlur")
+                defaults.set(self.liquidHalo, forKey: "liquidHalo")
+                defaults.set(self.edgeStrength, forKey: "edgeMaskStrength")
+            }
+        }
+        sliderPersistWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
 
     @Published var liquidDarkening: Double = {
         if let v = UserDefaults.standard.object(forKey: "liquidDarkening") as? Double { return min(1, max(0, v)) }
         return Meter.defaultLiquidDarkening
     }() {
-        didSet { UserDefaults.standard.set(liquidDarkening, forKey: "liquidDarkening") }
+        didSet { scheduleSliderPersist() }
     }
     @Published var liquidBlur: Double = {
         if let v = UserDefaults.standard.object(forKey: "liquidBlur") as? Double { return min(1, max(0, v)) }
         return Meter.defaultLiquidBlur
     }() {
-        didSet { UserDefaults.standard.set(liquidBlur, forKey: "liquidBlur") }
+        didSet { scheduleSliderPersist() }
     }
     @Published var liquidHalo: Double = {
         if let v = UserDefaults.standard.object(forKey: "liquidHalo") as? Double { return min(1, max(0, v)) }
         return Meter.defaultLiquidHalo
     }() {
-        didSet { UserDefaults.standard.set(liquidHalo, forKey: "liquidHalo") }
+        didSet { scheduleSliderPersist() }
     }
     @Published var refractionRetryToken = 0
     @Published private(set) var refractionPermission = CGPreflightScreenCaptureAccess()
@@ -488,12 +595,20 @@ struct DeviceDisplay {
             applyDockIconPolicy(keepWindowFocus: true)
         }
     }
+    @Published var syncThemes = UserDefaults.standard.object(forKey: "syncWindowThemes") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(syncThemes, forKey: "syncWindowThemes") }
+    }
+    @Published var edgeStrength = min(1, max(0, UserDefaults.standard.object(forKey: "edgeMaskStrength") as? Double ?? 0.56)) {
+        didSet { scheduleSliderPersist() }
+    }
+    var menuTheme: AppTheme { syncThemes ? windowTheme : .system }
     @Published var windowTheme = AppTheme(
         rawValue: UserDefaults.standard.string(forKey: "windowTheme") ?? ""
     ) ?? .system {
         didSet {
             UserDefaults.standard.set(windowTheme.rawValue, forKey: "windowTheme")
             AboutModalController.shared.updateAppearance(windowTheme)
+            AuxiliaryWindows.shared.updateAppearance(windowTheme)
         }
     }
 
@@ -655,11 +770,13 @@ struct DeviceDisplay {
     }
 
     init() {
+        activeTab = tabLayout.visible.first ?? .air
         let defaults = UserDefaults.standard
         let savedUsername = (defaults.string(forKey: Self.lastCloudUsernameKey)
             ?? defaults.string(forKey: "cloudUsername") ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        defaultCloudUsername = savedUsername.isEmpty ? Self.fallbackDefaultUsername : savedUsername
+        defaultCloudUsername = savedUsername
+        cloudUsingDefaultUsername = !savedUsername.isEmpty
 
         if let data = defaults.data(forKey: Self.lanEndpointsKey),
            let decoded = try? JSONDecoder().decode([LANEndpoint].self, from: data) {
@@ -683,7 +800,7 @@ struct DeviceDisplay {
         let saved = defaults.integer(forKey: "refreshInterval")
         if customRefreshMode {
             let val = max(1, Int(customRefreshText) ?? 15)
-            refreshInterval = min(30 * 86400, val * customRefreshUnit.multiplier)
+            refreshInterval = customRefreshUnit.interval(val)
         } else if refreshPresets.contains(saved) {
             refreshInterval = saved
         } else if saved > 0 {
@@ -692,10 +809,70 @@ struct DeviceDisplay {
             customRefreshText = String(saved)
             refreshInterval = saved
         }
+        scheduleStorageCheck()
         if airEnabled {
             scheduleRefresh()
             Task { await refresh() }
         }
+    }
+
+    @Published var storageBytes: Int64 = 0
+    @Published var confirmCleanup = false
+    @Published var cleaning = false
+    @Published var cleanupMessage = ""
+    @Published var limitHistory = UserDefaults.standard.bool(forKey: "limitHistory34") {
+        didSet {
+            UserDefaults.standard.set(limitHistory, forKey: "limitHistory34")
+            scheduleStorageCheck()
+        }
+    }
+    private var storageTask: Task<Void, Never>?
+    func refreshStorageBytes() {
+        Task { [weak self] in
+            let bytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
+            self?.storageBytes = bytes
+        }
+    }
+
+    func scheduleStorageCheck() {
+        storageTask?.cancel()
+        guard limitHistory else { return }
+        storageTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let bytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
+                if bytes >= HistoryMaintenance.threshold {
+                    await self?.cleanHistory(manual: false)
+                }
+                do { try await Task.sleep(for: .seconds(86400)) } catch { return }
+            }
+        }
+    }
+
+    func cleanHistory(manual: Bool) async {
+        guard !cleaning else { return }
+        cleaning = true
+        let cutoff = Int64(Date().timeIntervalSince1970) - 90 * 86400
+        let history = historyStore
+        // Compact on both manual and automatic threshold cleanup so on-disk size actually drops below 512 MiB.
+        let historyOK: Bool
+        if let history {
+            historyOK = await Task.detached(priority: .utility) {
+                history.prune(before: cutoff, compact: true)
+            }.value
+        } else {
+            historyOK = true
+        }
+        let trafficOK = await traffic.pruneHistory(before: cutoff, compact: true)
+        let ok = historyOK && trafficOK
+        storageBytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
+        pointsCache.removeAll()
+        historyRevision += 1
+        traffic.refreshAllSnapshots()
+        if manual || !ok {
+            cleanupMessage = ok ? L10n.t("已完成清理", "Cleanup complete") :
+                L10n.t("部分清理或压缩未完成，请稍后重试。", "Some cleanup or compaction failed. Retry later.")
+        }
+        cleaning = false
     }
 
     private func persistLANEntries() {
@@ -741,7 +918,7 @@ struct DeviceDisplay {
         configurationVersion += 1
         devices = [:]
         cloudStatus = ""
-        Task { await refresh() }
+        Task { await refresh(force: true) }
     }
 
     private func scheduleRefresh() {
@@ -780,8 +957,7 @@ struct DeviceDisplay {
 
     private func applyCustomRefresh() {
         guard let raw = Int(customRefreshText), raw > 0 else { return }
-        let clampedVal = min(3650, raw)
-        let seconds = min(30 * 86400, max(1, clampedVal * customRefreshUnit.multiplier))
+        let seconds = customRefreshUnit.interval(raw)
         guard seconds != refreshInterval else { return }
         refreshInterval = seconds
         UserDefaults.standard.set(seconds, forKey: "refreshInterval")
@@ -789,7 +965,8 @@ struct DeviceDisplay {
     }
 
     func setActiveTab(_ tab: AppTab, animated: Bool = true) {
-        guard tab != activeTab else { return }
+        guard tab != activeTab, tab == .settings || tabLayout.visible.contains(tab) else { return }
+        if tab == .settings { previousTab = activeTab } else { notchPreview = false }
         if tab != .air {
             HoverChartController.shared.hideImmediately()
         }
@@ -819,7 +996,7 @@ struct DeviceDisplay {
     }
 
     func setEditing(_ value: Bool, animated: Bool = true) {
-        setActiveTab(value ? .settings : .air, animated: animated)
+        setActiveTab(value ? .settings : returnTab, animated: animated)
     }
 
     func select(_ id: String) {
@@ -874,7 +1051,7 @@ struct DeviceDisplay {
                 isAddingLAN = false
             }
             configurationVersion += 1
-            await refresh(prefetchedLAN: [endpoint.id: snapshot])
+            await refresh(prefetchedLAN: [endpoint.id: snapshot], force: true)
         }
     }
 
@@ -894,7 +1071,7 @@ struct DeviceDisplay {
             cloudStatus = ""
         } else {
             devices = [:]
-            Task { await refresh() }
+            Task { await refresh(force: true) }
         }
     }
 
@@ -907,7 +1084,7 @@ struct DeviceDisplay {
             cloudError = ""
         } else {
             cloudDraftUsername = ""
-            cloudUsingDefaultUsername = true
+            cloudUsingDefaultUsername = !defaultCloudUsername.isEmpty
             cloudDraftPassword = ""
             cloudError = ""
             withAnimation(.easeInOut(duration: 0.18)) {
@@ -960,7 +1137,7 @@ struct DeviceDisplay {
                     isAddingCloud = false
                 }
                 configurationVersion += 1
-                await refresh(prefetchedCloud: [account.id: discovered])
+                await refresh(prefetchedCloud: [account.id: discovered], force: true)
             } catch let failure as CloudFailure {
                 cloudAddingBusy = false
                 cloudError = failure.label
@@ -987,7 +1164,7 @@ struct DeviceDisplay {
             cloudStatus = ""
         } else {
             devices = [:]
-            Task { await refresh() }
+            Task { await refresh(force: true) }
         }
     }
 
@@ -1051,17 +1228,37 @@ struct DeviceDisplay {
     func showDetail(_ metric: Int) {
         let id = selection
         guard !id.isEmpty else { return }
-        withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) {
-            detail = MetricDetailTarget(device: id, historyKey: historyKey(id), metric: metric)
+        let target = MetricDetailTarget(device: id, historyKey: historyKey(id), metric: metric)
+        AuxiliaryWindows.shared.present(.metric, title: titles[metric]) {
+            MetricDetail(meter: self, target: target) { AuxiliaryWindows.shared.close(.metric) }
         }
     }
 
     func refresh(
         prefetchedLAN: [String: LocalSnapshot] = [:],
-        prefetchedCloud: [String: [String: CloudDevice]] = [:]
+        prefetchedCloud: [String: [String: CloudDevice]] = [:],
+        force: Bool = false
     ) async {
-        guard airEnabled else { return }
-        guard !busy else { return }
+        guard airEnabled, !Task.isCancelled else { return }
+        if busy {
+            guard force || !prefetchedLAN.isEmpty || !prefetchedCloud.isEmpty else { return }
+            polling?.cancel()
+            polling = nil
+        }
+        busy = true
+        let task = Task {
+            guard !Task.isCancelled else { return }
+            await pollSources(prefetchedLAN: prefetchedLAN, prefetchedCloud: prefetchedCloud)
+        }
+        polling = task
+        await task.value
+        guard polling == task else { return } // A newer poll now owns busy.
+        polling = nil
+        busy = false
+    }
+
+    private func pollSources(prefetchedLAN: [String: LocalSnapshot],
+                             prefetchedCloud: [String: [String: CloudDevice]]) async {
         validateDataSource()
         guard hasAnyDataSource else {
             devices = [:]
@@ -1088,8 +1285,6 @@ struct DeviceDisplay {
         let cloudCreds: [(CloudAccount, String?)] = targetClouds.map {
             ($0, CloudSessionStore.password(for: $0.id))
         }
-
-        busy = true
 
         async let lanResultsTask: [String: LocalSnapshot?] = {
             await withTaskGroup(of: (String, LocalSnapshot?).self) { group in
@@ -1137,10 +1332,9 @@ struct DeviceDisplay {
 
         let lanResults = await lanResultsTask
         let cloudResults = await cloudResultsTask
-        busy = false
-
+        guard airEnabled, !Task.isCancelled else { return }
         guard version == configurationVersion else {
-            await refresh()
+            await pollSources(prefetchedLAN: [:], prefetchedCloud: [:])
             return
         }
 
@@ -1188,15 +1382,20 @@ struct DeviceDisplay {
             }
         }
 
-        let cloudError = (!anyCloudSucceeded && !cloudErrors.isEmpty) ? cloudErrors.first : nil
+        let cloudError = cloudErrors.first
 
         // Identify which device keys have fresh LAN readings
         var lanByKey: [String: (endpoint: LANEndpoint, snapshot: LocalSnapshot?)] = [:]
         var freshLANKeys = Set<String>()
+        var obsoleteLANKeys = Set<String>()
         for endpoint in targetLANs {
             let currentEndpoint = lanEntries.first(where: { $0.id == endpoint.id }) ?? endpoint
             let snap = lanResults[endpoint.id] ?? nil
-            let key = currentEndpoint.deviceID ?? ("lan:" + currentEndpoint.urlString)
+            let legacyLANKey = "lan:" + currentEndpoint.urlString
+            let key = currentEndpoint.deviceID ?? legacyLANKey
+            if currentEndpoint.deviceID != nil {
+                obsoleteLANKeys.insert(legacyLANKey)
+            }
             let hasReadings = snap?.readings.contains { $0.number != nil } == true
             if hasReadings { freshLANKeys.insert(key) }
             if lanByKey[key] == nil || hasReadings {
@@ -1206,7 +1405,8 @@ struct DeviceDisplay {
 
         var recorded: [String: [Reading]] = [:]
         let sampleTime = Date()
-        var updated: [String: DeviceDisplay] = (cloudError == nil) ? [:] : devices
+        // Preserve previously known devices when any cloud account failed so partial outages don't wipe other accounts.
+        var updated: [String: DeviceDisplay] = (cloudError == nil) ? [:] : devices.filter { !obsoleteLANKeys.contains($0.key) }
 
         let nameCounts = Dictionary(grouping: combinedCloud.values, by: \.name).mapValues(\.count)
         for (id, cloud) in combinedCloud {
@@ -1232,7 +1432,7 @@ struct DeviceDisplay {
         }
 
         if let cloudError {
-            for id in updated.keys where !freshLANKeys.contains(id) && lanByKey[id] == nil {
+            for id in updated.keys where combinedCloud[id] == nil && !freshLANKeys.contains(id) && lanByKey[id] == nil {
                 updated[id]?.update(nil, source: "IoTCloud", fresh: false, unavailable: cloudError,
                                     interval: refreshInterval, now: sampleTime, isLAN: false)
             }
@@ -1247,7 +1447,7 @@ struct DeviceDisplay {
                 let fallbackName = key.hasPrefix("lan:")
                     ? L10n.t("局域网 · ", "LAN · ") + endpoint.displayAddress
                     : "DAIKIN · " + key.suffix(6).uppercased()
-                var display = updated[key] ?? devices[key] ?? DeviceDisplay(name: fallbackName)
+                var display = updated[key] ?? devices[key] ?? devices["lan:" + endpoint.urlString] ?? DeviceDisplay(name: fallbackName)
                 display.update(
                     snap?.readings,
                     source: L10n.t("局域网", "LAN"),
@@ -1265,22 +1465,81 @@ struct DeviceDisplay {
         }
 
         if !recorded.isEmpty {
-            historyStore?.record(recorded, at: sampleTime)
+            let store = historyStore
+            let batch = recorded
+            Task.detached(priority: .utility) {
+                store?.record(batch, at: sampleTime)
+            }
             historyRevision += 1
         }
 
         devices = updated
-        if let firstLAN = targetLANs.first,
-           let resolvedID = lanEntries.first(where: { $0.id == firstLAN.id })?.deviceID,
-           preferred == "lan:" + firstLAN.urlString {
-            select(resolvedID)
+        for lan in targetLANs {
+            if let resolvedID = lanEntries.first(where: { $0.id == lan.id })?.deviceID,
+               preferred == "lan:" + lan.urlString {
+                select(resolvedID)
+                break
+            }
         }
-        cloudStatus = cloudError ?? (!targetClouds.isEmpty && combinedCloud.isEmpty ? L10n.t("IoTCloud · 未发现大金设备", "IoTCloud · No Daikin devices found") : "")
+        cloudStatus = cloudError ?? (!targetClouds.isEmpty && combinedCloud.isEmpty && !anyCloudSucceeded ? L10n.t("IoTCloud · 连接失败", "IoTCloud · Connection failed") : (!targetClouds.isEmpty && combinedCloud.isEmpty ? L10n.t("IoTCloud · 未发现大金设备", "IoTCloud · No Daikin devices found") : ""))
     }
 }
 
-private enum MetricTone {
+private struct VisibilityProbe: NSViewRepresentable {
+    @Binding var visible: Bool
+    final class Probe: NSView {
+        var report: ((Bool) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+                    name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            }
+            refresh()
+        }
+        @objc func refresh() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                report?(window?.occlusionState.contains(.visible) == true)
+            }
+        }
+    }
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.report = { visible = $0 }
+        return probe
+    }
+    func updateNSView(_ nsView: Probe, context: Context) {
+        nsView.report = { visible = $0 }
+    }
+}
+
+struct AdvisoryPulse: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @MainActor private final class Pulse: ObservableObject { @Published var expanded = false; @Published var visible = false }
+    @StateObject private var pulse = Pulse()
+    var body: some View {
+        Capsule()
+            .inset(by: reduce ? 0 : (pulse.expanded ? -4 : 0))
+            .strokeBorder(tint.opacity(reduce ? 0.22 : (pulse.expanded ? 0 : 0.48)), lineWidth: 1)
+            .allowsHitTesting(false)
+            .background(VisibilityProbe(visible: $pulse.visible).allowsHitTesting(false))
+            .onChange(of: pulse.visible && !reduce) { running in
+                if running {
+                    withAnimation(.easeOut(duration: 1.65).repeatForever(autoreverses: false)) { pulse.expanded = true }
+                } else {
+                    withAnimation(.linear(duration: 0)) { pulse.expanded = false }
+                }
+            }
+    }
+}
+
+enum MetricTone {
     case good, caution, high
+    var badgePulse: Bool { self != .good }
+    var pointPulse: Bool { self == .caution }
 
     var color: Color {
         switch self {
@@ -1291,7 +1550,7 @@ private enum MetricTone {
     }
 }
 
-private struct MetricBand: Identifiable {
+struct MetricBand: Identifiable {
     let id: Double
     let zh: String
     let en: String
@@ -1319,6 +1578,30 @@ private struct MetricScale {
 
     func fraction(_ value: Double) -> Double {
         min(1, max(0, value / maximum))
+    }
+}
+
+func currentGrade(_ display: DeviceDisplay, _ index: Int) -> MetricBand? {
+    guard !display.stale, metricScales.indices.contains(index), display.readings.indices.contains(index),
+          let value = display.readings[index].number else { return nil }
+    return metricScales[index].band(for: value)
+}
+
+struct MetricBadge: View {
+    let display: DeviceDisplay
+    let index: Int
+    let enabled: Bool
+    var body: some View {
+        if let grade = currentGrade(display, index) {
+            let tint = grade.tone.color
+            Text(grade.label).font(.caption2.weight(.semibold))
+                .foregroundStyle(tint).lineLimit(1).minimumScaleFactor(0.78)
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .background(tint.opacity(0.11), in: Capsule())
+                .overlay {
+                    if enabled && grade.tone.badgePulse { AdvisoryPulse(tint: tint).id(grade.id) }
+                }
+        }
     }
 }
 
@@ -1418,6 +1701,23 @@ extension View {
     }
 }
 
+private struct CompactHoverMetricCard: View {
+    @ObservedObject var meter: Meter
+    let index: Int
+    let display: DeviceDisplay
+    @ObservedObject private var hoverController = HoverChartController.shared
+
+    var body: some View {
+        MetricCard(
+            meter: meter,
+            index: index,
+            display: display,
+            expanded: false,
+            isHoverHighlighted: hoverController.activeMetric == index
+        )
+    }
+}
+
 private struct MetricCard: View {
     @ObservedObject var meter: Meter
     let index: Int
@@ -1428,10 +1728,7 @@ private struct MetricCard: View {
     private var reading: Reading { display.readings[index] }
     private var history: [Sample] { display.history[index].samples }
     private var scale: MetricScale { metricScales[index] }
-    private var grade: MetricBand? {
-        guard !display.stale, let value = reading.number else { return nil }
-        return scale.band(for: value)
-    }
+    private var grade: MetricBand? { currentGrade(display, index) }
     private var tint: Color { grade?.tone.color ?? Color(red: 0.22, green: 0.76, blue: 0.56) }
     private var recentChange: Double? {
         guard expanded, !display.stale, let latest = history.last,
@@ -1451,14 +1748,7 @@ private struct MetricCard: View {
                 Text(expanded && index == 0 ? L10n.t("二氧化碳 CO₂", "Carbon Dioxide CO₂") : titles[index])
                     .font(expanded ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
                 if expanded { Spacer(minLength: 0) }
-                if let grade {
-                    Text(grade.label)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(tint.opacity(0.11), in: Capsule())
-                }
+                MetricBadge(display: display, index: index, enabled: meter.airEnabled)
                 if !expanded { Spacer(minLength: 0) }
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -1574,6 +1864,7 @@ private struct MetricCard: View {
                     metricIndex: index,
                     range: range,
                     accent: tint,
+                    pulsePoint: meter.airEnabled && grade?.tone.pointPulse == true,
                     compact: true,
                     interactive: false
                 )
@@ -1677,10 +1968,8 @@ struct LiquidGlassSegmentedBar<Option: Hashable>: NSViewRepresentable {
         if control.segmentDistribution != distribution {
             control.segmentDistribution = distribution
         }
-        if let idx = items.firstIndex(where: { $0.value == selection }),
-           control.selectedSegment != idx {
-            control.selectedSegment = idx
-        }
+        let selected = items.firstIndex(where: { $0.value == selection }) ?? -1
+        if control.selectedSegment != selected { control.selectedSegment = selected }
     }
 
     final class Coordinator: NSObject {
@@ -1757,6 +2046,38 @@ struct LiquidGlassMenuDropdown<MenuItems: View>: View {
     }
 }
 
+private struct MaterialChoices: View {
+    @Binding var selection: PopoverBackgroundStyle
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(PopoverBackgroundStyle.allCases) { style in
+                let selected = style == selection
+                Button {
+                    withAnimation(reduce ? nil : .easeInOut(duration: 0.17)) { selection = style }
+                } label: {
+                    Text(style.title)
+                        .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
+                        .lineLimit(1).minimumScaleFactor(0.82)
+                        .frame(maxWidth: .infinity, minHeight: 25)
+                        .background {
+                            if selected {
+                                Capsule().fill(.regularMaterial)
+                                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
+                                    .shadow(color: .black.opacity(0.10), radius: 2, y: 1)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+    }
+}
+
 private struct ModeGlassSwitcher: View {
     @ObservedObject var meter: Meter
 
@@ -1767,13 +2088,13 @@ private struct ModeGlassSwitcher: View {
             set: { meter.setActiveTab($0) }
         )
         LiquidGlassSegmentedBar(
-            items: AppTab.allCases.map { .init(title: $0.title, value: $0) },
+            items: meter.tabLayout.visible.map { .init(title: $0.title, value: $0) },
             selection: binding,
             controlSize: .large,
             distribution: .fillEqually,
             roleKind: .tabs
         )
-        .frame(width: 248, height: 28)
+        .frame(width: CGFloat(meter.tabLayout.visible.count) * 64 + 8, height: 28)
     }
 }
 
@@ -1786,6 +2107,7 @@ private struct CircularGlassIconButton: View {
     let symbol: String
     let helpText: String
     var disabled = false
+    var highlighted = false
     let action: () -> Void
     @StateObject private var hoverState = HoverFlagModel()
 
@@ -1822,10 +2144,16 @@ private struct CircularGlassIconButton: View {
             Button(action: action) {
                 Image(systemName: symbol)
                     .font(.system(size: 13, weight: .medium))
-                    .frame(width: 20, height: 20)
+                    .frame(width: 31, height: 31)
+                    .contentShape(Circle())
+                    .background {
+                        Circle().fill(.clear).glassEffect(.regular.interactive(), in: Circle())
+                    }
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
+            .buttonStyle(.plain)
+            .foregroundStyle(highlighted ? Color.accentColor : Color.primary)
+            .accessibilityLabel(helpText)
             .disabled(disabled)
             .help(helpText)
         } else if #available(macOS 14.0, *) {
@@ -2114,14 +2442,18 @@ private struct AdaptiveCompactActionButton: View {
     var body: some View {
         let content = Text(title)
             .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(Color.primary)
             .lineLimit(1)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
 
         if #available(macOS 26.0, *) {
-            Button(action: action) { content }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.capsule)
+            Button(action: action) {
+                content.padding(.horizontal, 8).padding(.vertical, 4)
+                    .background { Capsule().fill(.clear).glassEffect(.regular.interactive(), in: Capsule()) }
+                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.13), lineWidth: 0.6))
+            }
+                .buttonStyle(.plain)
                 .disabled(disabled)
         } else if #available(macOS 14.0, *) {
             Button(action: action) { content }
@@ -2265,12 +2597,12 @@ private struct CloudUsernameField: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            TextField("", text: $text)
+            TextField(defaultUsername.isEmpty ? L10n.t("MQTT 用户名", "MQTT Username") : "", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .disabled(disabled)
                 .focused($isFocused)
 
-            if usingDefault && text.isEmpty {
+            if usingDefault && !defaultUsername.isEmpty && text.isEmpty {
                 Text(defaultUsername)
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary.opacity(0.72))
@@ -2376,7 +2708,8 @@ private struct PopoverBackgroundSurface: View {
     var body: some View {
         switch style {
         case .liquid:
-            Color.clear
+            Color(nsColor: .windowBackgroundColor).opacity(0.44)
+                .ignoresSafeArea()
         case .normal:
             Color(nsColor: .windowBackgroundColor)
                 .ignoresSafeArea()
@@ -2479,6 +2812,13 @@ private struct SettingsSwitchRow: View {
     }
 }
 
+private struct ReadingIconSwitch: View {
+    @ObservedObject var awake: AwakeManager
+    var body: some View {
+        SettingsSwitchRow(title: L10n.t("显示常醒状态", "Show Awake Status"), isOn: Binding(get: { awake.showMenuBarLED }, set: { awake.setStatusVisible($0) }))
+    }
+}
+
 private struct AppIconPickerRow: View {
     @Binding var selection: AppIconChoice
     @ObservedObject private var l10n = L10n.shared
@@ -2489,7 +2829,7 @@ private struct AppIconPickerRow: View {
             Text(L10n.t("应用图标", "App Icon"))
                 .font(.system(size: 13))
             Spacer(minLength: 8)
-            HStack(spacing: 12) {
+            HStack(spacing: 5) {
                 ForEach(AppIconChoice.allCases) { choice in
                     let isSelected = selection == choice
                     VStack(spacing: 4) {
@@ -2514,6 +2854,8 @@ private struct AppIconPickerRow: View {
                         }
                         .buttonStyle(.plain)
                         .help(choice.title)
+                        .accessibilityLabel(choice.title)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
 
                         Circle()
                             .fill(isSelected ? Color.accentColor : Color.clear)
@@ -2532,7 +2874,6 @@ struct Panel: View {
     var chromeMargin: CGFloat = 20
     var topMargin: CGFloat = 10
     var bottomMargin: CGFloat = 20
-    @ObservedObject private var hoverController = HoverChartController.shared
 
     private static let openWindowSymbol: String = {
         if NSImage(systemSymbolName: "app.grid.2x2", accessibilityDescription: nil) != nil {
@@ -2557,6 +2898,11 @@ struct Panel: View {
                         }
                     }
                     CircularGlassIconButton(
+                        symbol: meter.editing ? "gearshape.fill" : "gearshape",
+                        helpText: AppTab.settings.title, highlighted: meter.editing
+                    ) { meter.toggleSettings() }
+                    .foregroundStyle(meter.editing ? Color.accentColor : Color.primary)
+                    CircularGlassIconButton(
                         symbol: "power",
                         helpText: L10n.t("关闭应用", "Quit App")
                     ) {
@@ -2569,11 +2915,10 @@ struct Panel: View {
             case .air:
                 readingsContent
             case .awake:
-                AwakeDashboardView(
-                    awake: meter.awake,
-                    expanded: expanded,
-                    cardStyle: meter.awakeCardStyle
-                )
+                let dashboard = AwakeDashboardView(awake: meter.awake, expanded: expanded,
+                                                   cardStyle: meter.awakeCardStyle)
+                if expanded { dashboard }
+                else { FittedSettingsPane { dashboard } }
             case .traffic:
                 TrafficDashboardView(
                     traffic: meter.traffic,
@@ -2753,12 +3098,10 @@ struct Panel: View {
                         .buttonStyle(.plain)
                         .disabled(meter.selection.isEmpty)
                     } else {
-                        MetricCard(
+                        CompactHoverMetricCard(
                             meter: meter,
                             index: index,
-                            display: display,
-                            expanded: false,
-                            isHoverHighlighted: hoverController.activeMetric == index
+                            display: display
                         )
                     }
                 }
@@ -2782,7 +3125,8 @@ struct Panel: View {
             VStack(alignment: .leading, spacing: 14) {
                 SettingsCategorySelector(selection: $meter.settingsCategory, vertical: false)
                     .padding(.top, 2)
-                activeSettingsPane
+                FittedSettingsPane { activeSettingsPane }
+                    .id(meter.settingsCategory)
             }
         }
     }
@@ -3054,7 +3398,7 @@ struct Panel: View {
     private var appearanceSettingsPane: some View {
         let _ = meter.language
         return VStack(alignment: .leading, spacing: 12) {
-            if expanded {
+            if expanded || meter.syncThemes {
                 HStack(spacing: 10) {
                     Text(L10n.t("主题", "Theme"))
                         .font(.system(size: 13))
@@ -3062,6 +3406,17 @@ struct Panel: View {
                     ThemeSegmentedPicker(selection: $meter.windowTheme)
                 }
                 .zIndex(10)
+            }
+
+            if expanded {
+                SettingsSwitchRow(title: L10n.t("同步状态栏窗口主题", "Sync menu bar window theme"), isOn: $meter.syncThemes)
+                    .help(L10n.t("关闭后，状态栏窗口跟随系统。", "When off, the menu bar window follows the system."))
+                HStack(spacing: 10) {
+                    Text(L10n.t("边缘遮罩强度", "Edge shading"))
+                    Slider(value: $meter.edgeStrength, in: 0...1).accessibilityLabel(L10n.t("边缘遮罩强度", "Edge shading"))
+                    Text("\(Int((meter.edgeStrength * 100).rounded()))%")
+                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                }.font(.system(size: 12))
             }
 
             HStack(spacing: 10) {
@@ -3087,18 +3442,34 @@ struct Panel: View {
                 }
             }
 
+            HStack {
+                Text(L10n.t("状态栏图标", "Menu Bar Icon"))
+                Spacer()
+                ForEach([true,false], id: \.self) { ribbon in
+                    Button { meter.ribbonIcon = ribbon } label: {
+                        VStack(spacing: 4) {
+                            SkylightMenuBarGlyph(ribbon: ribbon, size: 23)
+                                .frame(width: 40, height: 36)
+                            Circle().fill(meter.ribbonIcon == ribbon ? Color.accentColor : .clear).frame(width: 5, height: 5)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    .help(ribbon ? L10n.t("光环", "Ribbon") : L10n.t("拱窗", "Arch"))
+                }
+            }
+            if meter.menuReading != .iconOnly {
+                SettingsSwitchRow(title: L10n.t("读数旁显示图标", "Icon Beside Readings"), isOn: $meter.showReadingIcon)
+            }
+            ReadingIconSwitch(awake: meter.awake)
+
+            SettingsSwitchRow(title: L10n.t("在程序坞显示图标", "Show Dock Icon"), isOn: $meter.showDockIcon)
+
+            AppIconPickerRow(selection: $meter.appIcon)
+
             VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.t("状态栏窗口背景", "Popover Background"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                LiquidGlassSegmentedBar(
-                    items: PopoverBackgroundStyle.allCases.map { .init(title: $0.title, value: $0) },
-                    selection: $meter.popoverBackground,
-                    controlSize: .large,
-                    distribution: .fillEqually,
-                    roleKind: .tabs
-                )
-                .frame(maxWidth: .infinity)
+                MaterialChoices(selection: $meter.popoverBackground)
                 .frame(height: 28)
             }
 
@@ -3106,22 +3477,9 @@ struct Panel: View {
                 Text(L10n.t("常醒与流量材质", "Awake & Traffic Material"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                LiquidGlassSegmentedBar(
-                    items: PopoverBackgroundStyle.allCases.map { .init(title: $0.title, value: $0) },
-                    selection: $meter.awakeCardStyle,
-                    controlSize: .large,
-                    distribution: .fillEqually,
-                    roleKind: .tabs
-                )
-                .frame(maxWidth: .infinity)
+                MaterialChoices(selection: $meter.awakeCardStyle)
                 .frame(height: 28)
             }
-
-            SettingsSwitchRow(title: L10n.t("显示菜单栏图标", "Show Menu Bar Icon"), isOn: $meter.showMenuBarIcon)
-
-            SettingsSwitchRow(title: L10n.t("在程序坞显示图标", "Show Dock Icon"), isOn: $meter.showDockIcon)
-
-            AppIconPickerRow(selection: $meter.appIcon)
 
             Divider().opacity(0.45)
 
@@ -3163,6 +3521,9 @@ struct Panel: View {
                     }
                 }
 
+                SettingsSwitchRow(title: L10n.t("预览效果", "Preview"), isOn: $meter.notchPreview)
+                    .onDisappear { meter.notchPreview = false }
+
                 if meter.notchStyle == .liquid {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
@@ -3195,7 +3556,7 @@ struct Panel: View {
     }
 
     private static let appVersion: String = {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ChangelogRelease.all.first?.version.dropFirst().description ?? "—"
     }()
     private static let githubRepoSlug = "W-H-Chen/daikin-air-notch"
     private static let githubRepoURL = URL(string: "https://github.com/W-H-Chen/daikin-air-notch")!
@@ -3211,6 +3572,29 @@ struct Panel: View {
             set: { meter.setLaunchAtLogin($0) }
         )
         return VStack(alignment: .leading, spacing: 12) {
+            TabArrangement(layout: $meter.tabLayout)
+            Divider().opacity(0.5)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Text(L10n.t("空气与流量历史", "Air and traffic history"))
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: meter.storageBytes, countStyle: .binary))
+                        .foregroundStyle(.secondary)
+                    Button(L10n.t("清理…", "Clean…")) { meter.confirmCleanup = true }
+                        .disabled(meter.cleaning)
+                }
+                Toggle(L10n.t("达到 512 MiB 时清理 90 天前的记录", "Prune data older than 90 days at 512 MiB"), isOn: $meter.limitHistory)
+                    .toggleStyle(.switch).controlSize(.small).disabled(meter.cleaning)
+                Text(L10n.t("开启后立即检查，此后每天检查。自动清理释放空间供数据库复用，手动清理同时压缩文件。", "Check now and daily. Automatic cleanup reuses space. Manual cleanup also compacts files."))
+                    .foregroundStyle(.secondary).font(.caption)
+                if !meter.cleanupMessage.isEmpty { Text(meter.cleanupMessage).font(.caption) }
+            }
+            .onAppear { meter.refreshStorageBytes() }
+            .alert(L10n.t("永久删除 90 天前的空气、流量和提醒记录？", "Delete air, traffic and alert records older than 90 days permanently?"), isPresented: $meter.confirmCleanup) {
+                Button(L10n.t("取消", "Cancel"), role: .cancel) {}
+                Button(L10n.t("清理", "Clean"), role: .destructive) { Task { await meter.cleanHistory(manual: true) } }
+            }
+            Divider().opacity(0.5)
             HStack(spacing: 10) {
                 Text(L10n.t("语言", "Language"))
                     .font(.system(size: 13))
@@ -3330,7 +3714,7 @@ struct Panel: View {
     private var aboutSettingsPane: some View {
         let _ = meter.language
         let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        let modalTheme: AppTheme = expanded ? meter.windowTheme : .system
+        let modalTheme: AppTheme = expanded ? meter.windowTheme : meter.menuTheme
         return VStack(spacing: 0) {
             // Top header: icon + name + version + check updates
             HStack(alignment: .center, spacing: 11) {
@@ -3572,7 +3956,7 @@ private struct TrafficLightMetricsReader: NSViewRepresentable {
 }
 
 private struct PanelHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
+    static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = max(value, nextValue())
     }
@@ -3582,6 +3966,8 @@ private struct PanelHeightKey: PreferenceKey {
 final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowDelegate {
     private static let titleItemID = NSToolbarItem.Identifier("SkylightTitleItem")
     private static let modeItemID = NSToolbarItem.Identifier("SkylightModeItem")
+    private static let settingsItemID = NSToolbarItem.Identifier("SkylightSettings")
+    private var settingsButton: NSButton?
     private static let quitItemID = NSToolbarItem.Identifier("SkylightQuitItem")
     private static let savedDashboardSizeKey = "SkylightDashboardContentSize"
     private static let settingsTargetWidth: CGFloat = 584
@@ -3672,25 +4058,22 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
                 .removeDuplicates()
                 .receive(on: RunLoop.main)
                 .sink { [weak self] theme in
-                    self?.controller?.window?.appearance = theme.nsAppearance
+                    guard let window = self?.controller?.window else { return }
+                    if window.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                        let fade = CATransition()
+                        fade.type = .fade
+                        fade.duration = 0.32
+                        window.contentView?.layer?.add(fade, forKey: "themeFade")
+                    }
+                    window.appearance = theme.nsAppearance
                 }
 
-            languageCancellable = meter.$language
-                .removeDuplicates()
+            languageCancellable = Publishers.CombineLatest(meter.$language, meter.$tabLayout)
                 .receive(on: RunLoop.main)
-                .sink { [weak self] _ in
-                    for tab in AppTab.allCases {
-                        self?.segmentedControl?.setLabel(tab.title, forSegment: tab.rawValue)
-                    }
-                    self?.quitButton?.toolTip = L10n.t("关闭应用", "Quit App")
-                }
+                .sink { [weak self] _ in self?.updateTabs() }
         } else {
             controller?.window?.appearance = meter.windowTheme.nsAppearance
-            for tab in AppTab.allCases {
-                segmentedControl?.setLabel(tab.title, forSegment: tab.rawValue)
-            }
-            quitButton?.toolTip = L10n.t("关闭应用", "Quit App")
-            segmentedControl?.selectedSegment = meter.activeTab.rawValue
+            updateTabs()
         }
         NSApp.activate(ignoringOtherApps: true)
         controller?.showWindow(nil)
@@ -3702,13 +4085,54 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
         }
     }
 
+    private func updateTabs() {
+        guard let meter, let seg = segmentedControl else { return }
+        let tabs = meter.tabLayout.visible
+        if seg.segmentCount != tabs.count { seg.segmentCount = tabs.count }
+        for (i, tab) in tabs.enumerated() {
+            seg.setLabel(tab.title, forSegment: i)
+            seg.setWidth(60, forSegment: i)
+        }
+        seg.selectedSegment = tabs.firstIndex(of: meter.activeTab) ?? -1
+        seg.invalidateIntrinsicContentSize()
+        settingsButton?.toolTip = AppTab.settings.title
+        settingsButton?.contentTintColor = meter.editing ? .controlAccentColor : nil
+        quitButton?.toolTip = L10n.t("关闭应用", "Quit App")
+    }
+
+    @objc private func toggleSettingsButton(_ sender: Any?) { meter?.toggleSettings() }
+
     @objc private func modeSegmentChanged(_ sender: NSSegmentedControl) {
-        // Avoid wrapping window-resize mode transition in SwiftUI spring animation
-        let tab = AppTab(rawValue: sender.selectedSegment) ?? .air
-        meter?.setActiveTab(tab, animated: false)
+        guard let tabs = meter?.tabLayout.visible, tabs.indices.contains(sender.selectedSegment) else { return }
+        meter?.setActiveTab(tabs[sender.selectedSegment], animated: false)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        AuxiliaryWindows.shared.closeAll()
+        modeCancellable?.cancel()
+        modeCancellable = nil
+        themeCancellable?.cancel()
+        themeCancellable = nil
+        languageCancellable?.cancel()
+        languageCancellable = nil
+        controller?.window?.contentView = nil
+        controller = nil
+        segmentedControl = nil
+        settingsButton = nil
+        quitButton = nil
     }
 
     func windowDidResize(_ notification: Notification) {
+        guard !isProgrammaticResize,
+              let window = controller?.window,
+              let meter, !meter.editing else { return }
+        let contentSize = window.contentRect(forFrameRect: window.frame).size
+        if contentSize.width >= 640 && contentSize.height >= 460 {
+            savedDashboardSize = contentSize
+        }
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
         guard !isProgrammaticResize,
               let window = controller?.window,
               let meter, !meter.editing else { return }
@@ -3744,13 +4168,9 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
 
     private func syncToolbarAndWindow(tab: AppTab) {
         let isEditing = (tab == .settings)
-        if segmentedControl?.selectedSegment != tab.rawValue {
-            segmentedControl?.selectedSegment = tab.rawValue
-        }
+        updateTabs()
         guard let window = controller?.window else { return }
-        if tab != .air, meter?.detail != nil {
-            meter?.detail = nil
-        }
+        if tab != .air { AuxiliaryWindows.shared.close(.metric) }
         if isEditing {
             if !wasEditing {
                 let currentContent = window.contentRect(forFrameRect: window.frame).size
@@ -3778,7 +4198,7 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
         guard let window = controller?.window, meter?.editing == true else { return }
         window.contentView?.layoutSubtreeIfNeeded()
         let panelH = measuredPanelHeight > 80 ? measuredPanelHeight : 360
-        let target = NSSize(width: Self.settingsTargetWidth, height: ceil(panelH))
+        let target = NSSize(width: Self.settingsTargetWidth, height: min(ceil(panelH), (window.screen?.visibleFrame.height ?? 900) - 64))
         applyContentSize(target, to: window, lockAfter: true, animated: animated)
     }
 
@@ -3826,11 +4246,11 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.titleItemID, .flexibleSpace, Self.modeItemID, Self.quitItemID]
+        [Self.titleItemID, .flexibleSpace, Self.modeItemID, Self.settingsItemID, .space, Self.quitItemID]
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [Self.titleItemID, .flexibleSpace, Self.modeItemID, .flexibleSpace, Self.quitItemID]
+        [Self.titleItemID, .flexibleSpace, Self.modeItemID, .flexibleSpace, Self.settingsItemID, .space, Self.quitItemID]
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
@@ -3844,42 +4264,47 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
             item.visibilityPriority = .high
             return item
         }
-        if itemIdentifier == Self.quitItemID {
+        if itemIdentifier == Self.quitItemID || itemIdentifier == Self.settingsItemID {
+            let settings = itemIdentifier == Self.settingsItemID
             let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            let button = NSButton(title: "", target: self, action: #selector(quitButtonClicked(_:)))
-            if let powerIcon = NSImage(systemSymbolName: "power", accessibilityDescription: L10n.t("关闭应用", "Quit App")) {
+            let button = NSButton(title: "", target: self, action: settings ? #selector(toggleSettingsButton(_:)) : #selector(quitButtonClicked(_:)))
+            let title = settings ? AppTab.settings.title : L10n.t("关闭应用", "Quit App")
+            if let powerIcon = NSImage(systemSymbolName: settings ? "gearshape" : "power", accessibilityDescription: title) {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
                 button.image = powerIcon.withSymbolConfiguration(cfg) ?? powerIcon
             }
             button.imagePosition = .imageOnly
             button.bezelStyle = .texturedRounded
             button.controlSize = .large
-            button.toolTip = L10n.t("关闭应用", "Quit App")
+            item.label = title
+            button.toolTip = title
             if #available(macOS 26.0, *) {
                 button.borderShape = .circle
             }
-            self.quitButton = button
-            self.chrome.trailingToolbarView = button
+            if settings { settingsButton = button }
+            else {
+                self.quitButton = button
+                self.chrome.trailingToolbarView = button
+            }
             item.view = button
             item.visibilityPriority = .high
             return item
         }
         guard itemIdentifier == Self.modeItemID else { return nil }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        let seg = NSSegmentedControl(labels: AppTab.allCases.map(\.title), trackingMode: .selectOne,
+        let tabs = meter?.tabLayout.visible ?? TabLayout.defaults
+        let seg = NSSegmentedControl(labels: tabs.map(\.title), trackingMode: .selectOne,
                                      target: self, action: #selector(modeSegmentChanged(_:)))
         seg.controlSize = .large
         seg.segmentDistribution = .fillEqually
-        for tab in AppTab.allCases {
-            seg.setWidth(56, forSegment: tab.rawValue)
-        }
+        for i in tabs.indices { seg.setWidth(60, forSegment: i) }
         if #available(macOS 26.0, *) {
             seg.borderShape = .capsule
         }
         if #available(macOS 27.0, *) {
             seg.role = .tabs
         }
-        seg.selectedSegment = meter?.activeTab.rawValue ?? 0
+        seg.selectedSegment = tabs.firstIndex(of: meter?.activeTab ?? .air) ?? -1
         self.segmentedControl = seg
         item.view = seg
         item.visibilityPriority = .high
@@ -3887,7 +4312,10 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
     }
 }
 
-@main struct SkylightApp: App {
+#if !SKYLIGHT_TEST
+@main
+#endif
+struct SkylightApp: App {
     @StateObject private var meter: Meter
     @StateObject private var mainWindow = MainWindow()
     @StateObject private var notch: NotchDisplay
@@ -3911,10 +4339,103 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
 
     var body: some Scene {
         MenuBarExtra {
-            Panel(meter: meter, openMainWindow: { mainWindow.open(meter: meter) })
+            MenuPanel(meter: meter, open: { mainWindow.open(meter: meter) })
         } label: {
             MenuBarStatusLabel(meter: meter, awake: meter.awake, traffic: meter.traffic)
         }.menuBarExtraStyle(.window)
+    }
+}
+
+private struct SettingsHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+@MainActor
+private final class FittedSettingsMeasure: ObservableObject {
+    @Published var height: CGFloat = 0
+}
+
+private struct FittedSettingsPane<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @StateObject private var measure = FittedSettingsMeasure()
+    @AppStorage("edgeMaskStrength") private var strength = 0.56
+    var body: some View {
+        let screenHeight = (NSApp.keyWindow?.screen ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame.height ?? 800
+        let limit = max(180, screenHeight - 155)
+        let viewport = min(limit, measure.height > 0 ? measure.height : 400)
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 12)
+                // Expanded overlay scroller occupies 17 pt. Keep 4 pt clear of controls.
+                .padding(.trailing, 21)
+                .background(GeometryReader { geo in
+                    Color.clear.preference(key: SettingsHeightKey.self, value: ceil(geo.size.height))
+                })
+        }
+        .frame(height: viewport)
+        .onPreferenceChange(SettingsHeightKey.self) { value in
+            if value > 0 && value != measure.height { measure.height = value }
+        }
+        // Fade the scrolling content into its own background, without a second material.
+        .mask {
+            let edge = measure.height > limit ? min(1, max(0, strength)) : 0
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.white.opacity(1 - edge), .white], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 12)
+                Color.white
+                LinearGradient(colors: [.white, .white.opacity(1 - edge)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: 12)
+            }
+        }
+        .padding(.trailing, -16)
+    }
+}
+
+struct MenuAppearanceProbe: NSViewRepresentable {
+    let theme: AppTheme
+    final class Probe: NSView {
+        var theme = AppTheme.system
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            NotificationCenter.default.removeObserver(self)
+            super.viewWillMove(toWindow: newWindow)
+            if let newWindow {
+                NotificationCenter.default.addObserver(self, selector: #selector(reapply(_:)),
+                    name: NSWindow.didBecomeKeyNotification, object: newWindow)
+            }
+        }
+        @objc private func reapply(_ note: Notification) { apply() }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            apply()
+        }
+        func apply() {
+            guard let window else { return }
+            let appearance = theme.nsAppearance
+            if window.appearance?.name != appearance?.name { window.appearance = appearance }
+            if window.contentView?.appearance?.name != appearance?.name { window.contentView?.appearance = appearance }
+        }
+    }
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) {
+        view.theme = theme
+        view.apply()
+    }
+}
+
+struct MenuPanel: View {
+    @ObservedObject var meter: Meter
+    let open: () -> Void
+    var body: some View {
+        Panel(meter: meter, openMainWindow: open)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(MenuAppearanceProbe(theme: meter.menuTheme))
+            .transformEnvironment(\.colorScheme) { scheme in
+                if meter.menuTheme == .dark { scheme = .dark }
+                if meter.menuTheme == .light { scheme = .light }
+            }
     }
 }
 
@@ -3923,6 +4444,22 @@ struct MetricDetailTarget: Identifiable, Hashable {
     let historyKey: String
     let metric: Int
     var id: Self { self }
+}
+
+struct WindowEdges: View {
+    let top: CGFloat
+    let bottom: CGFloat
+    @AppStorage("edgeMaskStrength") private var strength = 0.56
+    var body: some View {
+        VStack(spacing: 0) {
+            ProgressiveEdgeBlurMask(edge: .top, height: top)
+            Spacer(minLength: 0)
+            ProgressiveEdgeBlurMask(edge: .bottom, height: bottom)
+        }
+        .opacity(min(1, max(0, strength)))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 
 private struct ProgressiveEdgeBlurMask: View {
@@ -3960,17 +4497,21 @@ private struct ProgressiveEdgeBlurMask: View {
 private struct MaskedBackdropBlurView: NSViewRepresentable {
     let isTop: Bool
 
+    private static let topMask = makeGradientMask(isTop: true)
+    private static let bottomMask = makeGradientMask(isTop: false)
+    private var mask: NSImage { isTop ? Self.topMask : Self.bottomMask }
+
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .headerView
         view.blendingMode = .withinWindow
         view.state = .active
-        view.maskImage = Self.makeGradientMask(isTop: isTop)
+        view.maskImage = mask
         return view
     }
 
     func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.maskImage = Self.makeGradientMask(isTop: isTop)
+        if nsView.maskImage !== mask { nsView.maskImage = mask }
     }
 
     private static func makeGradientMask(isTop: Bool) -> NSImage {
@@ -4022,61 +4563,46 @@ private struct DashboardWindow: View {
                     }
                 )
             }
-            .scrollDisabled(meter.editing)
             .onPreferenceChange(PanelHeightKey.self) { height in
                 onPanelHeightChange?(height)
             }
             .ignoresSafeArea(.container, edges: .top)
 
-            // Global progressive blur masks on top & bottom edges
-            VStack(spacing: 0) {
-                ProgressiveEdgeBlurMask(edge: .top, height: chrome.titlebarHeight + 18)
-                Spacer(minLength: 0)
-                if !meter.editing {
-                    ProgressiveEdgeBlurMask(edge: .bottom, height: 42)
-                }
-            }
-            .ignoresSafeArea(.container, edges: [.top, .bottom])
-            .allowsHitTesting(false)
+            WindowEdges(top: chrome.titlebarHeight + 14, bottom: meter.editing ? 18 : 38)
+                .ignoresSafeArea(.container, edges: [.top, .bottom])
 
             TrafficLightMetricsReader(metrics: chrome)
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
 
-            if let target = meter.detail {
-                Color.black.opacity(0.22)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            meter.detail = nil
-                        }
-                    }
-                    .transition(.opacity)
-
-                MetricDetail(meter: meter, target: target) {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        meter.detail = nil
-                    }
-                }
-                .transition(.scale(scale: 0.96).combined(with: .opacity))
-                .zIndex(10)
-            }
         }
     }
 }
 
 @MainActor
 private final class DetailOptions: ObservableObject {
-    @Published var range = HistoryRange.day
-    @Published var points: [HistoryPoint] = []
+    @Published var range: HistoryRange
+    @Published var points: [HistoryPoint]
+    init(range: HistoryRange, points: [HistoryPoint]) {
+        self.range = range
+        self.points = points
+    }
 }
 
 private struct MetricDetail: View {
     @ObservedObject var meter: Meter
     let target: MetricDetailTarget
     let onClose: () -> Void
-    @StateObject private var options = DetailOptions()
+    @StateObject private var options: DetailOptions
+
+    init(meter: Meter, target: MetricDetailTarget, onClose: @escaping () -> Void) {
+        self.meter = meter
+        self.target = target
+        self.onClose = onClose
+        let initialRange = meter.overviewRange
+        let initialPoints = meter.points(for: target, range: initialRange)
+        _options = StateObject(wrappedValue: DetailOptions(range: initialRange, points: initialPoints))
+    }
 
     private var index: Int { target.metric }
     private var title: String { index == 0 ? L10n.t("二氧化碳 CO₂", "Carbon Dioxide CO₂") : titles[index] }
@@ -4100,7 +4626,10 @@ private struct MetricDetail: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.title2.weight(.semibold))
+                    HStack(spacing: 10) {
+                        Text(title).font(.title2.weight(.semibold))
+                        MetricBadge(display: display, index: index, enabled: meter.airEnabled)
+                    }
                     if !display.name.isEmpty {
                         Text(display.name).font(.subheadline).foregroundStyle(.secondary)
                     }
@@ -4108,6 +4637,7 @@ private struct MetricDetail: View {
                 Spacer()
                 TrafficLightCloseCircleButton(action: onClose)
             }
+            .overlay(WindowGrip().padding(.trailing, 36))
 
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(display.readings[index].text)
@@ -4137,6 +4667,7 @@ private struct MetricDetail: View {
                     metricIndex: index,
                     range: options.range,
                     accent: accentColor,
+                    pulsePoint: meter.airEnabled && currentGrade(display, index)?.tone.pointPulse == true,
                     compact: false,
                     interactive: true
                 )
@@ -4147,19 +4678,19 @@ private struct MetricDetail: View {
         }
         .padding(24)
         .frame(width: 640)
+        .background(PanelBackdrop())
         .background(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(nsColor: .windowBackgroundColor))
-                .shadow(color: .black.opacity(0.22), radius: 28, y: 12)
+                .fill(LinearGradient(colors: [Color(nsColor: .windowBackgroundColor).opacity(0.58),
+                    Color(nsColor: .windowBackgroundColor).opacity(0.94),
+                    Color(nsColor: .windowBackgroundColor).opacity(0.58)], startPoint: .top, endPoint: .bottom))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
         )
-        .onAppear {
-            options.range = meter.overviewRange
-            loadPoints()
-        }
+        .overlay { WindowEdges(top: 30, bottom: 26) }
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onChange(of: meter.historyRevision) { _ in loadPoints() }
     }
 

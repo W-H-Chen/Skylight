@@ -261,6 +261,12 @@ struct TrafficHostDelta {
 // MARK: - Formatting Helpers
 
 enum TrafficFormatter {
+    static func quotaBytes(_ gb: Double) -> Int64 {
+        let bytes = gb * 1_000_000_000
+        guard bytes.isFinite, bytes >= 1, bytes < Double(Int64.max) else { return 0 }
+        return Int64(bytes)
+    }
+
     static func bytes(_ value: Int64) -> String {
         let v = max(0, value)
         let d = Double(v)
@@ -337,24 +343,30 @@ final class TrafficStore: @unchecked Sendable {
             let dir = URL.applicationSupportDirectory.appendingPathComponent("Skylight", isDirectory: true)
             file = dir.appendingPathComponent("traffic.sqlite")
         }
+        let parentDir = file.deletingLastPathComponent()
         do {
-            try fm.createDirectory(at: file.deletingLastPathComponent(),
+            try fm.createDirectory(at: parentDir,
                                    withIntermediateDirectories: true,
                                    attributes: [.posixPermissions: 0o700])
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: parentDir.path)
         } catch {
             return nil
         }
 
+        guard let resolvedDir = realpath(parentDir.path, nil) else { return nil }
+        defer { free(resolvedDir) }
+        let resolvedPath = String(cString: resolvedDir) + "/" + file.lastPathComponent
         var handle: OpaquePointer?
-        guard sqlite3_open_v2(file.path, &handle, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+        guard sqlite3_open_v2(resolvedPath, &handle, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,
               let handle else {
             if let handle { sqlite3_close(handle) }
             return nil
         }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: resolvedPath)
 
         let schema = """
             PRAGMA journal_mode=WAL;
-            PRAGMA synchronous=NORMAL;
+            PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=4194304; PRAGMA wal_autocheckpoint=512; PRAGMA cache_size=-2048;
 
             CREATE TABLE IF NOT EXISTS traffic_buckets(
                 bucket INTEGER NOT NULL,
@@ -385,6 +397,7 @@ final class TrafficStore: @unchecked Sendable {
             ) WITHOUT ROWID;
 
             CREATE INDEX IF NOT EXISTS idx_traffic_hosts_app ON traffic_hosts(app_id, bucket);
+            CREATE INDEX IF NOT EXISTS idx_traffic_hosts_net ON traffic_hosts(network_id, bucket);
 
             CREATE TABLE IF NOT EXISTS traffic_networks(
                 network_id TEXT PRIMARY KEY,
@@ -457,7 +470,7 @@ final class TrafficStore: @unchecked Sendable {
     }
 
     func renameNetwork(id: String, name: String) {
-        queue.sync {
+        queue.async { [self] in
             let sql = "UPDATE traffic_networks SET name = ?1 WHERE network_id = ?2"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
@@ -468,9 +481,11 @@ final class TrafficStore: @unchecked Sendable {
         }
     }
 
+    func drain() { queue.sync {} }
+
     func recordBatch(appDeltas: [TrafficBucketDelta], hostDeltas: [TrafficHostDelta], at time: Date = Date(), sync: Bool = false) {
         guard !appDeltas.isEmpty || !hostDeltas.isEmpty else { return }
-        let work = { [self] in
+        let work: @Sendable () -> Void = { [self] in
             let sec = Int64(time.timeIntervalSince1970)
             let appBucket = (sec / 60) * 60       // 1-minute bucket for sharp 10m/1h timelines
             let hostBucket = (sec / 3600) * 3600  // 1-hour bucket for hosts
@@ -564,8 +579,36 @@ final class TrafficStore: @unchecked Sendable {
     }
 
     func clearHistory() {
+        queue.async { [self] in
+            _ = sqlite3_exec(database, "DELETE FROM traffic_buckets; DELETE FROM traffic_hosts; DELETE FROM traffic_alerts; VACUUM; PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil)
+        }
+    }
+
+    func prune(before cutoff: Int64, compact: Bool) -> Bool {
         queue.sync {
-            _ = sqlite3_exec(database, "DELETE FROM traffic_buckets; DELETE FROM traffic_hosts; DELETE FROM traffic_alerts; VACUUM;", nil, nil, nil)
+            var success = true
+            let tables = [
+                ("traffic_buckets", "bucket,network_id,app_id", "bucket"),
+                ("traffic_hosts", "bucket,network_id,app_id,host", "bucket"),
+                ("traffic_alerts", "id", "timestamp")
+            ]
+            for (table, key, time) in tables {
+                let sql = "DELETE FROM \(table) WHERE (\(key)) IN (SELECT \(key) FROM \(table) WHERE \(time) < \(cutoff) LIMIT 1000)"
+                repeat {
+                    if sqlite3_exec(database, sql, nil, nil, nil) != SQLITE_OK {
+                        NSLog("Traffic history cleanup failed for %@ (%d)", table, sqlite3_errcode(database))
+                        success = false
+                        break
+                    }
+                } while sqlite3_changes(database) == 1000
+            }
+            if compact {
+                if sqlite3_exec(database, "VACUUM", nil, nil, nil) != SQLITE_OK {
+                    success = false
+                }
+            }
+            _ = sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil)
+            return success
         }
     }
 
@@ -638,25 +681,58 @@ final class TrafficStore: @unchecked Sendable {
             let monthStart = cal.date(from: cal.dateComponents([.year, .month], from: now)) ?? now
             let todayStart = cal.startOfDay(for: now)
             let weekStart = cal.date(byAdding: .day, value: -6, to: todayStart) ?? todayStart
+            let monthSec = Int64(monthStart.timeIntervalSince1970)
+            let todaySec = Int64(todayStart.timeIntervalSince1970)
+            let weekSec = Int64(weekStart.timeIntervalSince1970)
+            let minSec = min(monthSec, weekSec)
 
-            let monthTotals = sumRange(start: Int64(monthStart.timeIntervalSince1970), end: nowSec, networkID: networkID)
-            let todayTotals = sumRange(start: Int64(todayStart.timeIntervalSince1970), end: nowSec, networkID: networkID)
-            let weekTotals = sumRange(start: Int64(weekStart.timeIntervalSince1970), end: nowSec, networkID: networkID)
+            var clauses = ["bucket >= ?1", "bucket <= ?2", "is_proxy = 0"]
+            if networkID != nil { clauses.append("network_id = ?5") }
+            let sql = """
+                SELECT
+                    COALESCE(SUM(CASE WHEN bucket >= ?3 THEN rx_bytes ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN bucket >= ?3 THEN tx_bytes ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN bucket >= ?4 THEN rx_bytes ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN bucket >= ?4 THEN tx_bytes ELSE 0 END), 0),
+                    COALESCE(SUM(CASE WHEN bucket >= ?6 THEN rx_bytes + tx_bytes ELSE 0 END), 0)
+                FROM traffic_buckets
+                WHERE \(clauses.joined(separator: " AND "))
+                """
+            var monthRx: Int64 = 0, monthTx: Int64 = 0
+            var todayRx: Int64 = 0, todayTx: Int64 = 0
+            var weekBytes: Int64 = 0
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_int64(stmt, 1, minSec)
+                sqlite3_bind_int64(stmt, 2, nowSec)
+                sqlite3_bind_int64(stmt, 3, monthSec)
+                sqlite3_bind_int64(stmt, 4, todaySec)
+                if let networkID { bindText(networkID, index: 5, to: stmt) }
+                sqlite3_bind_int64(stmt, 6, weekSec)
+                if sqlite3_step(stmt) == SQLITE_ROW {
+                    monthRx = sqlite3_column_int64(stmt, 0)
+                    monthTx = sqlite3_column_int64(stmt, 1)
+                    todayRx = sqlite3_column_int64(stmt, 2)
+                    todayTx = sqlite3_column_int64(stmt, 3)
+                    weekBytes = sqlite3_column_int64(stmt, 4)
+                }
+            }
 
             let dayOfMonth = max(1, cal.component(.day, from: now))
             let daysInMonth = cal.range(of: .day, in: .month, for: now)?.count ?? 30
             let elapsedFraction = max(0.05, now.timeIntervalSince(monthStart) / 86400.0)
-            let totalMonth = monthTotals.rx + monthTotals.tx
+            let totalMonth = monthRx + monthTx
             let projected = Int64((Double(totalMonth) / elapsedFraction) * Double(daysInMonth))
 
             return TrafficMonthSummary(
                 totalBytes: totalMonth,
-                rxBytes: monthTotals.rx,
-                txBytes: monthTotals.tx,
-                todayBytes: todayTotals.rx + todayTotals.tx,
-                todayRxBytes: todayTotals.rx,
-                todayTxBytes: todayTotals.tx,
-                weekBytes: weekTotals.rx + weekTotals.tx,
+                rxBytes: monthRx,
+                txBytes: monthTx,
+                todayBytes: todayRx + todayTx,
+                todayRxBytes: todayRx,
+                todayTxBytes: todayTx,
+                weekBytes: weekBytes,
                 dayOfMonth: dayOfMonth,
                 daysInMonth: daysInMonth,
                 projectedMonthBytes: projected
@@ -676,34 +752,75 @@ final class TrafficStore: @unchecked Sendable {
         }
     }
 
+    private let weekdayFormatterZH: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "EEE"; return f
+    }()
+    private let weekdayFormatterEN: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US"); f.dateFormat = "EEE"; return f
+    }()
+    private let monthDayFormatterZH: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "MM/dd"; return f
+    }()
+    private let monthDayFormatterEN: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US"); f.dateFormat = "MM/dd"; return f
+    }()
+
     func last7Days(now: Date = Date(), networkID: String? = nil) -> [TrafficDaySummary] {
         queue.sync {
             let cal = Calendar.current
             let todayStart = cal.startOfDay(for: now)
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: L10n.current == .zh ? "zh_CN" : "en_US")
-            formatter.dateFormat = L10n.current == .zh ? "EEE" : "EEE"
-
-            var result: [TrafficDaySummary] = []
+            let formatter = L10n.current == .zh ? weekdayFormatterZH : weekdayFormatterEN
+            var dayStarts: [Date] = []
+            var dayBounds: [(start: Int64, end: Int64)] = []
             for offset in (-6...0) {
                 guard let dayStart = cal.date(byAdding: .day, value: offset, to: todayStart),
                       let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { continue }
-                let s = Int64(dayStart.timeIntervalSince1970)
-                let e = Int64(dayEnd.timeIntervalSince1970) - 1
-                let totals = sumRange(start: s, end: e, networkID: networkID)
-                result.append(TrafficDaySummary(
-                    id: dayStart,
-                    label: formatter.string(from: dayStart),
-                    rxBytes: totals.rx,
-                    txBytes: totals.tx
-                ))
+                dayStarts.append(dayStart)
+                dayBounds.append((Int64(dayStart.timeIntervalSince1970), Int64(dayEnd.timeIntervalSince1970) - 1))
             }
-            return result
+            guard let firstBound = dayBounds.first, let lastBound = dayBounds.last else { return [] }
+
+            var rxByDay = [Int64](repeating: 0, count: dayStarts.count)
+            var txByDay = [Int64](repeating: 0, count: dayStarts.count)
+            var clauses = ["bucket >= ?1", "bucket <= ?2", "is_proxy = 0"]
+            if networkID != nil { clauses.append("network_id = ?3") }
+            let sql = "SELECT bucket, COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) FROM traffic_buckets WHERE \(clauses.joined(separator: " AND ")) GROUP BY bucket"
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+                defer { sqlite3_finalize(stmt) }
+                sqlite3_bind_int64(stmt, 1, firstBound.start)
+                sqlite3_bind_int64(stmt, 2, lastBound.end)
+                if let networkID { bindText(networkID, index: 3, to: stmt) }
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    let b = sqlite3_column_int64(stmt, 0)
+                    let rx = sqlite3_column_int64(stmt, 1)
+                    let tx = sqlite3_column_int64(stmt, 2)
+                    for i in 0..<dayBounds.count where b >= dayBounds[i].start && b <= dayBounds[i].end {
+                        rxByDay[i] += rx
+                        txByDay[i] += tx
+                        break
+                    }
+                }
+            }
+
+            return (0..<dayStarts.count).map { i in
+                TrafficDaySummary(
+                    id: dayStarts[i],
+                    label: formatter.string(from: dayStarts[i]),
+                    rxBytes: rxByDay[i],
+                    txBytes: txByDay[i]
+                )
+            }
         }
     }
 
     func topApps(from start: Date, to end: Date = Date(), networkID: String? = nil, includeProxy: Bool = false, limit: Int = 50) -> [TrafficAppUsage] {
         queue.sync {
+            let startSec = Int64(start.timeIntervalSince1970)
+            let endSec = Int64(end.timeIntervalSince1970)
+            let allNonProxyTotals = sumRange(start: startSec, end: endSec, networkID: networkID)
+            let grandTotal = allNonProxyTotals.rx + allNonProxyTotals.tx
+
             var clauses = ["bucket >= ?1", "bucket <= ?2"]
             if !includeProxy { clauses.append("is_proxy = 0") }
             if networkID != nil { clauses.append("network_id = ?3") }
@@ -726,8 +843,8 @@ final class TrafficStore: @unchecked Sendable {
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
             defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int64(stmt, 1, Int64(start.timeIntervalSince1970))
-            sqlite3_bind_int64(stmt, 2, Int64(end.timeIntervalSince1970))
+            sqlite3_bind_int64(stmt, 1, startSec)
+            sqlite3_bind_int64(stmt, 2, endSec)
             if let networkID { bindText(networkID, index: 3, to: stmt) }
             sqlite3_bind_int(stmt, 4, Int32(limit))
 
@@ -743,12 +860,10 @@ final class TrafficStore: @unchecked Sendable {
             }
 
             var rows: [RawRow] = []
-            var grandTotal: Int64 = 0
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let rx = sqlite3_column_int64(stmt, 3)
                 let tx = sqlite3_column_int64(stmt, 4)
                 let isProxy = sqlite3_column_int(stmt, 7) != 0
-                if !isProxy { grandTotal += (rx + tx) }
                 rows.append(RawRow(
                     appID: columnText(stmt, index: 0),
                     appName: columnText(stmt, index: 1),
@@ -763,7 +878,7 @@ final class TrafficStore: @unchecked Sendable {
 
             return rows.map { r in
                 let total = r.rx + r.tx
-                let share = (!r.isProxy && grandTotal > 0) ? Double(total) / Double(grandTotal) : 0
+                let share = (!r.isProxy && grandTotal > 0) ? min(1.0, Double(total) / Double(grandTotal)) : 0
                 return TrafficAppUsage(
                     appID: r.appID,
                     appName: r.appName.isEmpty ? r.appID : r.appName,
@@ -782,15 +897,79 @@ final class TrafficStore: @unchecked Sendable {
     func timeline(from start: Date, to end: Date = Date(), bucketSeconds: Int64, networkID: String? = nil, appID: String? = nil) -> [TrafficTimelinePoint] {
         queue.sync {
             let safeStep = max(60, bucketSeconds)
-            let startSec = (Int64(start.timeIntervalSince1970) / safeStep) * safeStep
+            let startSec = Int64(start.timeIntervalSince1970)
             let endSec = Int64(end.timeIntervalSince1970)
+            guard endSec >= startSec else { return [] }
 
             var clauses = ["bucket >= ?1", "bucket <= ?2", "is_proxy = 0"]
-            if networkID != nil { clauses.append("network_id = ?4") }
-            if appID != nil { clauses.append("app_id = ?5") }
+            if networkID != nil { clauses.append("network_id = ?3") }
+            if appID != nil { clauses.append("app_id = ?4") }
+
+            // Local-midnight daily bucketing for >= 1-day ranges avoids UTC offset misalignment.
+            if safeStep >= 86_400 {
+                let cal = Calendar.current
+                let firstDay = cal.startOfDay(for: start)
+                let lastDay = cal.startOfDay(for: end)
+                var days: [(date: Date, start: Int64, end: Int64)] = []
+                var d = firstDay
+                while d <= lastDay && days.count < 400 {
+                    guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+                    days.append((d, max(startSec, Int64(d.timeIntervalSince1970)), min(endSec, Int64(next.timeIntervalSince1970) - 1)))
+                    d = next
+                }
+                guard !days.isEmpty else { return [] }
+                var rxArr = [Int64](repeating: 0, count: days.count)
+                var txArr = [Int64](repeating: 0, count: days.count)
+                var alertArr = [Bool](repeating: false, count: days.count)
+
+                let sql = "SELECT bucket, COALESCE(SUM(rx_bytes),0), COALESCE(SUM(tx_bytes),0) FROM traffic_buckets WHERE \(clauses.joined(separator: " AND ")) GROUP BY bucket"
+                var stmt: OpaquePointer?
+                if sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK, let stmt {
+                    defer { sqlite3_finalize(stmt) }
+                    sqlite3_bind_int64(stmt, 1, startSec)
+                    sqlite3_bind_int64(stmt, 2, endSec)
+                    if let networkID { bindText(networkID, index: 3, to: stmt) }
+                    if let appID { bindText(appID, index: 4, to: stmt) }
+                    while sqlite3_step(stmt) == SQLITE_ROW {
+                        let b = sqlite3_column_int64(stmt, 0)
+                        let rx = sqlite3_column_int64(stmt, 1)
+                        let tx = sqlite3_column_int64(stmt, 2)
+                        for i in 0..<days.count where b >= days[i].start && b <= days[i].end {
+                            rxArr[i] += rx; txArr[i] += tx; break
+                        }
+                    }
+                }
+                let alertSQL = appID == nil
+                    ? "SELECT timestamp FROM traffic_alerts WHERE timestamp >= ?1 AND timestamp <= ?2"
+                    : "SELECT timestamp FROM traffic_alerts WHERE timestamp >= ?1 AND timestamp <= ?2 AND (app_id = '' OR app_id = ?3)"
+                var aStmt: OpaquePointer?
+                if sqlite3_prepare_v2(database, alertSQL, -1, &aStmt, nil) == SQLITE_OK, let aStmt {
+                    defer { sqlite3_finalize(aStmt) }
+                    sqlite3_bind_int64(aStmt, 1, startSec)
+                    sqlite3_bind_int64(aStmt, 2, endSec)
+                    if let appID { bindText(appID, index: 3, to: aStmt) }
+                    while sqlite3_step(aStmt) == SQLITE_ROW {
+                        let ts = sqlite3_column_int64(aStmt, 0)
+                        for i in 0..<days.count where ts >= days[i].start && ts <= days[i].end {
+                            alertArr[i] = true; break
+                        }
+                    }
+                }
+                return (0..<days.count).map { i in
+                    TrafficTimelinePoint(id: days[i].date, rxBytes: rxArr[i], txBytes: txArr[i], hasAlert: alertArr[i])
+                }
+            }
+
+            // Sub-day ranges: compute effective step directly so downsampling sums all buckets instead of dropping data.
+            let maxBuckets: Int64 = 240
+            let span = max(1, endSec - startSec)
+            let effectiveStep: Int64 = span / safeStep > maxBuckets
+                ? max(safeStep, ((span / maxBuckets + safeStep - 1) / safeStep) * safeStep)
+                : safeStep
+            let origin = (startSec / effectiveStep) * effectiveStep
 
             let sql = """
-                SELECT (bucket / ?3) * ?3 AS period,
+                SELECT ((bucket - ?1) / ?5) * ?5 + ?1 AS period,
                        COALESCE(SUM(rx_bytes), 0),
                        COALESCE(SUM(tx_bytes), 0)
                 FROM traffic_buckets
@@ -803,29 +982,26 @@ final class TrafficStore: @unchecked Sendable {
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_int64(stmt, 1, startSec)
             sqlite3_bind_int64(stmt, 2, endSec)
-            sqlite3_bind_int64(stmt, 3, safeStep)
-            if let networkID { bindText(networkID, index: 4, to: stmt) }
-            if let appID { bindText(appID, index: 5, to: stmt) }
+            if let networkID { bindText(networkID, index: 3, to: stmt) }
+            if let appID { bindText(appID, index: 4, to: stmt) }
+            sqlite3_bind_int64(stmt, 5, effectiveStep)
 
             var map: [Int64: (Int64, Int64)] = [:]
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let period = sqlite3_column_int64(stmt, 0)
-                let rx = sqlite3_column_int64(stmt, 1)
-                let tx = sqlite3_column_int64(stmt, 2)
-                map[period] = (rx, tx)
+                map[period] = (sqlite3_column_int64(stmt, 1), sqlite3_column_int64(stmt, 2))
             }
 
-            // Alert periods
             var alertPeriods = Set<Int64>()
             let alertSQL = appID == nil
-                ? "SELECT (timestamp / ?3) * ?3 FROM traffic_alerts WHERE timestamp >= ?1 AND timestamp <= ?2"
-                : "SELECT (timestamp / ?3) * ?3 FROM traffic_alerts WHERE timestamp >= ?1 AND timestamp <= ?2 AND (app_id = '' OR app_id = ?4)"
+                ? "SELECT ((timestamp - ?1) / ?3) * ?3 + ?1 FROM traffic_alerts WHERE timestamp >= ?1 AND timestamp <= ?2"
+                : "SELECT ((timestamp - ?1) / ?3) * ?3 + ?1 FROM traffic_alerts WHERE timestamp >= ?1 AND timestamp <= ?2 AND (app_id = '' OR app_id = ?4)"
             var aStmt: OpaquePointer?
             if sqlite3_prepare_v2(database, alertSQL, -1, &aStmt, nil) == SQLITE_OK, let aStmt {
                 defer { sqlite3_finalize(aStmt) }
                 sqlite3_bind_int64(aStmt, 1, startSec)
                 sqlite3_bind_int64(aStmt, 2, endSec)
-                sqlite3_bind_int64(aStmt, 3, safeStep)
+                sqlite3_bind_int64(aStmt, 3, effectiveStep)
                 if let appID { bindText(appID, index: 4, to: aStmt) }
                 while sqlite3_step(aStmt) == SQLITE_ROW {
                     alertPeriods.insert(sqlite3_column_int64(aStmt, 0))
@@ -834,10 +1010,7 @@ final class TrafficStore: @unchecked Sendable {
 
             var points: [TrafficTimelinePoint] = []
             var cursor = startSec
-            let maxBuckets = 240
-            let strideStep: Int64 = (endSec - startSec) / safeStep > maxBuckets
-                ? max(safeStep, ((endSec - startSec) / Int64(maxBuckets) / safeStep) * safeStep)
-                : safeStep
+            let _ = origin
             while cursor <= endSec {
                 let pair = map[cursor] ?? (0, 0)
                 points.append(TrafficTimelinePoint(
@@ -846,7 +1019,7 @@ final class TrafficStore: @unchecked Sendable {
                     txBytes: pair.1,
                     hasAlert: alertPeriods.contains(cursor)
                 ))
-                cursor += strideStep
+                cursor += effectiveStep
             }
             return points
         }
@@ -864,12 +1037,13 @@ final class TrafficStore: @unchecked Sendable {
             if networkID != nil { clauses.append("network_id = ?3") }
             if appID != nil { clauses.append("app_id = ?4") }
 
+            // Group by 15-minute slots so half-hour/quarter-hour timezones and DST shifts map cleanly to local hours.
             let sql = """
-                SELECT (bucket / 3600) * 3600 AS hr,
+                SELECT (bucket / 900) * 900 AS slot,
                        COALESCE(SUM(rx_bytes + tx_bytes), 0)
                 FROM traffic_buckets
                 WHERE \(clauses.joined(separator: " AND "))
-                GROUP BY hr
+                GROUP BY slot
                 """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
@@ -879,33 +1053,38 @@ final class TrafficStore: @unchecked Sendable {
             if let networkID { bindText(networkID, index: 3, to: stmt) }
             if let appID { bindText(appID, index: 4, to: stmt) }
 
-            var hourMap: [Int64: Int64] = [:]
+            var grid = Array(repeating: Array(repeating: Int64(0), count: 24), count: 7)
             var maxBytes: Int64 = 1
             while sqlite3_step(stmt) == SQLITE_ROW {
-                let hr = sqlite3_column_int64(stmt, 0)
+                let slotDate = Date(timeIntervalSince1970: Double(sqlite3_column_int64(stmt, 0)))
                 let total = sqlite3_column_int64(stmt, 1)
-                hourMap[hr] = total
-                if total > maxBytes { maxBytes = total }
+                let dayStart = cal.startOfDay(for: slotDate)
+                let dayOffset = cal.dateComponents([.day], from: startDay, to: dayStart).day ?? -1
+                let hour = cal.component(.hour, from: slotDate)
+                if (0..<7).contains(dayOffset), (0..<24).contains(hour) {
+                    grid[dayOffset][hour] += total
+                    if grid[dayOffset][hour] > maxBytes { maxBytes = grid[dayOffset][hour] }
+                }
             }
 
-            let df = DateFormatter()
-            df.locale = Locale(identifier: L10n.current == .zh ? "zh_CN" : "en_US")
-            df.dateFormat = "MM/dd"
-
+            let df = L10n.current == .zh ? monthDayFormatterZH : monthDayFormatterEN
             var cells: [TrafficHeatmapCell] = []
+            cells.reserveCapacity(168)
             for dayOffset in 0..<7 {
                 guard let dayDate = cal.date(byAdding: .day, value: dayOffset, to: startDay) else { continue }
                 let label = df.string(from: dayDate)
-                let dayBase = Int64(dayDate.timeIntervalSince1970)
+                let dayComps = cal.dateComponents([.year, .month, .day], from: dayDate)
                 for hour in 0..<24 {
-                    let hrKey = ((dayBase + Int64(hour) * 3600) / 3600) * 3600
-                    let bytes = hourMap[hrKey] ?? 0
+                    var comps = dayComps
+                    comps.hour = hour
+                    let cellDate = cal.date(from: comps) ?? dayDate.addingTimeInterval(Double(hour * 3600))
+                    let bytes = grid[dayOffset][hour]
                     let intensity = bytes > 0 ? min(1.0, sqrt(Double(bytes) / Double(maxBytes))) : 0
                     cells.append(TrafficHeatmapCell(
                         dayIndex: dayOffset,
                         hour: hour,
                         dayLabel: label,
-                        date: Date(timeIntervalSince1970: Double(hrKey)),
+                        date: cellDate,
                         totalBytes: bytes,
                         intensity: intensity
                     ))
@@ -915,6 +1094,13 @@ final class TrafficStore: @unchecked Sendable {
         }
     }
 
+    private static func displayDomain(_ raw: String) -> String {
+        if raw == "Proxy Tunnel" || raw == "代理通道" {
+            return L10n.t("代理通道", "Proxy Tunnel")
+        }
+        return raw
+    }
+
     func hostGroups(from start: Date, to end: Date = Date(), networkID: String? = nil, appID: String? = nil, limit: Int = 40) -> [TrafficHostGroup] {
         queue.sync {
             let startHour = (Int64(start.timeIntervalSince1970) / 3600) * 3600
@@ -922,52 +1108,92 @@ final class TrafficStore: @unchecked Sendable {
             var clauses = ["bucket >= ?1", "bucket <= ?2"]
             if networkID != nil { clauses.append("network_id = ?3") }
             if appID != nil { clauses.append("app_id = ?4") }
+            let whereClause = clauses.joined(separator: " AND ")
 
-            let sql = """
-                SELECT domain, host, COALESCE(SUM(rx_bytes), 0), COALESCE(SUM(tx_bytes), 0)
+            // First aggregate exact totals by canonical domain so CDN-heavy domains are never truncated by host limits.
+            let domainSQL = """
+                SELECT CASE WHEN domain IN ('Proxy Tunnel', '代理通道') THEN 'Proxy Tunnel' ELSE domain END AS canon,
+                       COALESCE(SUM(rx_bytes), 0),
+                       COALESCE(SUM(tx_bytes), 0)
                 FROM traffic_hosts
-                WHERE \(clauses.joined(separator: " AND "))
-                GROUP BY domain, host
+                WHERE \(whereClause)
+                GROUP BY canon
                 HAVING (SUM(rx_bytes) + SUM(tx_bytes)) > 0
                 ORDER BY (SUM(rx_bytes) + SUM(tx_bytes)) DESC
-                LIMIT 250
+                LIMIT ?5
                 """
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int64(stmt, 1, startHour)
-            sqlite3_bind_int64(stmt, 2, endHour)
-            if let networkID { bindText(networkID, index: 3, to: stmt) }
-            if let appID { bindText(appID, index: 4, to: stmt) }
+            var dStmt: OpaquePointer?
+            guard sqlite3_prepare_v2(database, domainSQL, -1, &dStmt, nil) == SQLITE_OK, let dStmt else { return [] }
+            defer { sqlite3_finalize(dStmt) }
+            sqlite3_bind_int64(dStmt, 1, startHour)
+            sqlite3_bind_int64(dStmt, 2, endHour)
+            if let networkID { bindText(networkID, index: 3, to: dStmt) }
+            if let appID { bindText(appID, index: 4, to: dStmt) }
+            sqlite3_bind_int(dStmt, 5, Int32(limit))
 
-            var grouped: [String: (rx: Int64, tx: Int64, hosts: [TrafficHostSubItem])] = [:]
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                let domain = columnText(stmt, index: 0)
-                let host = columnText(stmt, index: 1)
-                let rx = sqlite3_column_int64(stmt, 2)
-                let tx = sqlite3_column_int64(stmt, 3)
-                var cur = grouped[domain] ?? (0, 0, [])
-                cur.rx += rx
-                cur.tx += tx
-                cur.hosts.append(TrafficHostSubItem(host: host, rxBytes: rx, txBytes: tx))
-                grouped[domain] = cur
+            var topDomains: [(canon: String, rx: Int64, tx: Int64)] = []
+            var domainSet = Set<String>()
+            while sqlite3_step(dStmt) == SQLITE_ROW {
+                let canon = columnText(dStmt, index: 0)
+                let rx = sqlite3_column_int64(dStmt, 1)
+                let tx = sqlite3_column_int64(dStmt, 2)
+                topDomains.append((canon, rx, tx))
+                domainSet.insert(canon)
+            }
+            guard !topDomains.isEmpty else { return [] }
+
+            let hostSQL = """
+                SELECT CASE WHEN domain IN ('Proxy Tunnel', '代理通道') THEN 'Proxy Tunnel' ELSE domain END AS canon,
+                       host,
+                       COALESCE(SUM(rx_bytes), 0),
+                       COALESCE(SUM(tx_bytes), 0)
+                FROM traffic_hosts
+                WHERE \(whereClause)
+                GROUP BY canon, host
+                HAVING (SUM(rx_bytes) + SUM(tx_bytes)) > 0
+                ORDER BY (SUM(rx_bytes) + SUM(tx_bytes)) DESC
+                LIMIT 500
+                """
+            var hStmt: OpaquePointer?
+            var hostsByDomain: [String: [TrafficHostSubItem]] = [:]
+            if sqlite3_prepare_v2(database, hostSQL, -1, &hStmt, nil) == SQLITE_OK, let hStmt {
+                defer { sqlite3_finalize(hStmt) }
+                sqlite3_bind_int64(hStmt, 1, startHour)
+                sqlite3_bind_int64(hStmt, 2, endHour)
+                if let networkID { bindText(networkID, index: 3, to: hStmt) }
+                if let appID { bindText(appID, index: 4, to: hStmt) }
+                while sqlite3_step(hStmt) == SQLITE_ROW {
+                    let canon = columnText(hStmt, index: 0)
+                    guard domainSet.contains(canon) else { continue }
+                    let host = columnText(hStmt, index: 1)
+                    let rx = sqlite3_column_int64(hStmt, 2)
+                    let tx = sqlite3_column_int64(hStmt, 3)
+                    hostsByDomain[canon, default: []].append(TrafficHostSubItem(host: host, rxBytes: rx, txBytes: tx))
+                }
             }
 
-            return grouped.map { domain, val in
+            return topDomains.map { entry in
                 TrafficHostGroup(
-                    domain: domain,
-                    rxBytes: val.rx,
-                    txBytes: val.tx,
-                    hosts: val.hosts.sorted { $0.totalBytes > $1.totalBytes }
+                    domain: Self.displayDomain(entry.canon),
+                    rxBytes: entry.rx,
+                    txBytes: entry.tx,
+                    hosts: (hostsByDomain[entry.canon] ?? []).sorted { $0.totalBytes > $1.totalBytes }
                 )
             }
-            .sorted { $0.totalBytes > $1.totalBytes }
-            .prefix(limit)
-            .map { $0 }
         }
     }
 
     // MARK: - Export
+
+    private static func csvField(_ value: String) -> String {
+        let neutralized: String
+        if let first = value.first, ["=", "+", "-", "@", "\t", "\r"].contains(first) {
+            neutralized = "'" + value
+        } else {
+            neutralized = value
+        }
+        return "\"\(neutralized.replacingOccurrences(of: "\"", with: "\"\""))\""
+    }
 
     func exportCSV(from start: Date, to end: Date = Date(), networkID: String? = nil) -> String {
         let apps = topApps(from: start, to: end, networkID: networkID, includeProxy: true, limit: 500)
@@ -975,9 +1201,7 @@ final class TrafficStore: @unchecked Sendable {
             "\u{FEFF}AppID,AppName,DownloadBytes,UploadBytes,TotalBytes,LanDownloadBytes,LanUploadBytes,IsProxy,Download,Upload,Total"
         ]
         for app in apps {
-            let escapedID = app.appID.replacingOccurrences(of: "\"", with: "\"\"")
-            let escapedName = app.appName.replacingOccurrences(of: "\"", with: "\"\"")
-            lines.append("\"\(escapedID)\",\"\(escapedName)\",\(app.rxBytes),\(app.txBytes),\(app.totalBytes),\(app.lanRxBytes),\(app.lanTxBytes),\(app.isProxy ? "true" : "false"),\"\(TrafficFormatter.bytes(app.rxBytes))\",\"\(TrafficFormatter.bytes(app.txBytes))\",\"\(TrafficFormatter.bytes(app.totalBytes))\"")
+            lines.append("\(Self.csvField(app.appID)),\(Self.csvField(app.appName)),\(app.rxBytes),\(app.txBytes),\(app.totalBytes),\(app.lanRxBytes),\(app.lanTxBytes),\(app.isProxy ? "true" : "false"),\(Self.csvField(TrafficFormatter.bytes(app.rxBytes))),\(Self.csvField(TrafficFormatter.bytes(app.txBytes))),\(Self.csvField(TrafficFormatter.bytes(app.totalBytes)))")
         }
         return lines.joined(separator: "\n")
     }

@@ -1,0 +1,56 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
+name="Skylight-v$version"
+build="${SKYLIGHT_BUILD_DIR:-build}"
+archive="$build/$name-macOS-Universal.zip"
+ditto -x -k "$archive" "$scratch"
+app="$scratch/$name.app"
+info="$app/Contents/Info.plist"
+label=local.daikin.air.ha-menu.lid
+daemon="$app/Contents/Library/LaunchDaemons/$label.plist"
+plutil -lint "$info" "$daemon"
+[[ "$(plutil -extract Label raw "$daemon")" == "$label" ]]
+[[ "$(plutil -extract BundleProgram raw "$daemon")" == Contents/MacOS/SkylightLid ]]
+/usr/libexec/PlistBuddy -c "Print :MachServices:$label" "$daemon" | grep -qx true
+codesign -dv "$app/Contents/MacOS/SkylightLid" 2>&1 | grep -Fx "Identifier=$label"
+[[ ! -e "$app/Contents/Resources/skylight-pmset" && ! -e "$app/Contents/Resources/skylight-sleep-guard" ]]
+codesign --verify --strict --deep --verbose=2 "$app"
+for key in CFBundleShortVersionString CFBundleVersion LSMinimumSystemVersion CFBundleIdentifier; do
+  expected="$(/usr/libexec/PlistBuddy -c "Print :$key" Resources/Info.plist)"
+  [[ "$expected" == "$(/usr/libexec/PlistBuddy -c "Print :$key" "$info")" ]]
+  echo "$key = $expected"
+done
+for file in MacOS/Skylight MacOS/SkylightLid; do
+  binary="$app/Contents/$file"
+  cmp "$binary" "$build/$name.app/Contents/$file"
+  archs=" $(lipo -archs "$binary") "
+  echo "$file $archs"
+  [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]]
+  codesign --verify --all-architectures --strict "$binary"
+done
+expected="$(/usr/libexec/PlistBuddy -c 'Print :SkylightHelperSHA256' "$info")"
+[[ "$expected" == "$(shasum -a 256 "$app/Contents/MacOS/SkylightLid" | awk '{print $1}')" ]]
+echo "Helper SHA-256 verified"
+for icon in Resources/AppIcon.icns Resources/AppIcon-{night,pearl,breeze,sunrise}.png; do
+  cmp "$icon" "$app/Contents/$icon"
+done
+echo "All app icon resources verified"
+shasum -a 256 "$archive"
+if codesign -dv "$app" 2>&1 | grep -q 'TeamIdentifier=not set'; then
+  echo "Ad-hoc package. Privileged operation disabled."
+else
+  flags=()
+  sig_info="$(codesign -dvv "$app" 2>&1)"
+  if [[ "${SKYLIGHT_LOCAL_DEVELOPMENT:-auto}" == 1 ]] || \
+     ([[ "${SKYLIGHT_LOCAL_DEVELOPMENT:-auto}" == "auto" ]] && grep -q '^Authority=Apple Development:' <<<"$sig_info"); then
+    flags=(-D SKYLIGHT_LOCAL_DEVELOPMENT)
+  fi
+  swiftc -module-cache-path "${TMPDIR:-/tmp}/skylight-v2-swift-module-cache" \
+    ${flags[@]+"${flags[@]}"} -target "$(uname -m)-apple-macosx13.0" \
+    Sources/DaikinAir/LidService.swift Tests/CheckLidSignatures.swift -o "$scratch/signatures"
+  "$scratch/signatures" "$app"
+fi

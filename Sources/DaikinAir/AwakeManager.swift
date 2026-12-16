@@ -1,4 +1,6 @@
 import AppKit
+import ServiceManagement
+import UserNotifications
 import ApplicationServices
 import Carbon.HIToolbox
 import Combine
@@ -6,11 +8,12 @@ import CoreGraphics
 import Darwin
 import Foundation
 import IOKit
+import IOKit.ps
 import IOKit.hidsystem
 import IOKit.pwr_mgt
 import SystemConfiguration
 
-enum AwakeIdleTimeUnit: String, CaseIterable, Identifiable {
+enum AwakeIdleTimeUnit: String, Codable, CaseIterable, Identifiable {
     case seconds, minutes, hours
 
     var id: Self { self }
@@ -31,7 +34,7 @@ enum AwakeIdleTimeUnit: String, CaseIterable, Identifiable {
     }
 }
 
-enum AwakeShortcutMode: String, CaseIterable, Identifiable {
+enum AwakeShortcutMode: String, Codable, CaseIterable, Identifiable {
     case capsLock
     case custom
 
@@ -52,7 +55,7 @@ enum AwakeLEDState: Equatable {
     case error
 }
 
-enum AwakeTimerPreset: String, CaseIterable, Identifiable {
+enum AwakeTimerPreset: String, Codable, CaseIterable, Identifiable {
     case off
     case min15
     case min30
@@ -345,7 +348,7 @@ private final class CapsLockWriteCoordinator: @unchecked Sendable {
         return HardwareCapsLockHID.readState(connection: connection) == target
     }
 
-    func requestSet(_ target: Bool, completion: @escaping @MainActor (Bool) -> Void) {
+    func requestSet(_ target: Bool, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
         queue.addOperation {
             let ok = Self.setConfirmed(target)
             Task { @MainActor in
@@ -357,6 +360,7 @@ private final class CapsLockWriteCoordinator: @unchecked Sendable {
 
 // MARK: - Dedicated Caps Lock Event Tap (Prevent All-Caps Typing)
 
+@MainActor
 private final class DedicatedCapsLockTap {
     private static let capsLockKeyCode: Int64 = 57
 
@@ -387,7 +391,8 @@ private final class DedicatedCapsLockTap {
             callback: { _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
                 let instance = Unmanaged<DedicatedCapsLockTap>.fromOpaque(userInfo).takeUnretainedValue()
-                return instance.handle(type: type, event: event)
+                let pass = MainActor.assumeIsolated { instance.handle(type: type, event: event) != nil }
+                return pass ? Unmanaged.passUnretained(event) : nil
             },
             userInfo: selfPtr
         ) else {
@@ -463,7 +468,7 @@ private final class DedicatedCapsLockTap {
     }
 
     deinit {
-        stop()
+        MainActor.assumeIsolated { stop() }
     }
 }
 
@@ -489,6 +494,7 @@ private enum SecureInputDetector {
     }
 }
 
+@MainActor
 private final class SecureInputFocusWatcher {
     private let onChange: () -> Void
     private var workspaceObserver: NSObjectProtocol?
@@ -501,7 +507,7 @@ private final class SecureInputFocusWatcher {
     }
 
     deinit {
-        stop()
+        MainActor.assumeIsolated { stop() }
     }
 
     func start() {
@@ -511,8 +517,10 @@ private final class SecureInputFocusWatcher {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.attachToFrontmost()
-                self?.onChange()
+                MainActor.assumeIsolated {
+                    self?.attachToFrontmost()
+                    self?.onChange()
+                }
             }
         }
         attachToFrontmost()
@@ -615,18 +623,20 @@ private final class BuiltInDisplayDimmer {
         } else {
             self.setBrightness = nil
         }
+        #if !SKYLIGHT_TEST
         if let saved = UserDefaults.standard.object(forKey: Self.savedBrightnessKey) as? NSNumber {
             let val = saved.floatValue
             if val.isFinite {
                 self.savedBrightness = min(max(val, 0), 1)
             }
         }
+        #endif
     }
 
     deinit {
-        fadeTimer?.invalidate()
-        if let handle {
-            dlclose(handle)
+        MainActor.assumeIsolated {
+            fadeTimer?.invalidate()
+            if let handle { dlclose(handle) }
         }
     }
 
@@ -635,8 +645,9 @@ private final class BuiltInDisplayDimmer {
     /// When `animated` is true, runs a ~0.85s perceptual cubic ease-out fade that can
     /// be interrupted immediately on user input.
     @discardableResult
-    func dim(to target: Float, animated: Bool = false) -> Bool {
-        let clampedTarget = min(max(target, 0), 1)
+    func dim(to target: Float, animated: Bool = false, preview: Bool = false) -> Bool {
+        guard let base = savedBrightness ?? readBuiltInBrightness(), base.isFinite else { return false }
+        let clampedTarget = AwakeManager.dimTarget(base: base, target: target, preview: preview)
 
         // If already settled at (or animating toward) this exact dim target, no-op.
         if !isRestoring, let activeTarget, abs(activeTarget - clampedTarget) < 0.002, savedBrightness != nil {
@@ -645,8 +656,7 @@ private final class BuiltInDisplayDimmer {
 
         let startBrightness: Float
         if savedBrightness == nil {
-            guard let current = readBuiltInBrightness() else { return false }
-            let clampedCurrent = min(max(current, 0), 1)
+            let clampedCurrent = min(max(base, 0), 1)
             // Never brighten the screen if user already dimmed it below target.
             if clampedTarget > 0.001 && clampedTarget >= clampedCurrent - 0.005 {
                 return true
@@ -733,7 +743,7 @@ private final class BuiltInDisplayDimmer {
         to endValue: Float,
         duration: TimeInterval,
         easing: FadeEasing,
-        completion: @escaping @MainActor () -> Void
+        completion: @escaping @MainActor @Sendable () -> Void
     ) {
         cancelFadeTimer()
         let startTime = ProcessInfo.processInfo.systemUptime
@@ -834,9 +844,10 @@ private enum HotspotRouteInspector {
 
 // MARK: - Carbon Global Hotkey Controller (Lazy + Suspend + Rollback)
 
+@MainActor
 private final class GlobalHotkeyController {
-    private static let signature: OSType = 0x534B4C54 // 'SKLT'
-    private static let hotKeyIDValue: UInt32 = 1
+    nonisolated private static let signature: OSType = 0x534B4C54 // 'SKLT'
+    nonisolated private static let hotKeyIDValue: UInt32 = 1
 
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
@@ -952,10 +963,85 @@ private final class GlobalHotkeyController {
     }
 
     deinit {
-        unregister()
-        if let handler = eventHandlerRef {
-            RemoveEventHandler(handler)
+        MainActor.assumeIsolated {
+            unregister()
+            if let handler = eventHandlerRef { RemoveEventHandler(handler) }
         }
+    }
+}
+
+// All reads and mutations of the lease run on the same queue, including exit.
+final class SleepOverride: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "local.skylight.sleep")
+    private var owned = false
+    private let read: () -> Bool?
+    private let write: (Bool) -> Bool
+
+    private let disown: () -> Void
+    private let alive: () -> Bool
+    init(read: @escaping () -> Bool?, disown: @escaping () -> Void = {}, alive: @escaping () -> Bool = { true }, write: @escaping (Bool) -> Bool) {
+        self.disown = disown
+        self.alive = alive
+        self.read = read
+        self.write = write
+    }
+
+    private func change(_ enabled: Bool) -> Bool? {
+        if !enabled && !owned { return read() }
+        let before = read()
+        if before == false && owned {
+            // A previously owned setting was cleared externally.
+            disown()
+            owned = false
+            return false
+        }
+        if enabled && before == nil { return nil }
+        if before == enabled {
+            if enabled && owned && !alive() {
+                disown()
+                owned = false
+            }
+            return before
+        }
+        guard write(enabled) else { return nil }
+        owned = enabled
+        let after = read()
+        if enabled && after == false { disown(); owned = false }
+        if enabled && after == nil {
+            if write(false) && read() == false { owned = false }
+            return nil
+        }
+        // A successful off relinquishes ownership. Another tool may immediately set it again.
+        return after
+    }
+
+    func submit(_ enabled: Bool, ownership: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }, completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
+        queue.async {
+            let result = self.change(enabled)
+            let owned = self.owned
+            DispatchQueue.main.async { ownership(owned); completion(result) }
+        }
+    }
+
+    func display(_ client: LidClient, completion: @escaping @MainActor @Sendable (Bool) -> Void) {
+        queue.async {
+            let ok = self.owned && client.display()
+            DispatchQueue.main.async { completion(ok) }
+        }
+    }
+
+    func verify(_ completion: @escaping @MainActor @Sendable (Bool?) -> Void) {
+        queue.async {
+            guard self.owned else { return }
+            var value = self.read()
+            if value == true && !self.alive() { value = nil }
+            if value == false { self.disown(); self.owned = false }
+            DispatchQueue.main.async { [value] in completion(value) }
+        }
+    }
+
+    func restore() -> Bool {
+        queue.sync { !owned || change(false) == false }
     }
 }
 
@@ -963,9 +1049,36 @@ private final class GlobalHotkeyController {
 
 @MainActor
 final class AwakeManager: ObservableObject {
-    static let installedHelperPath = "/usr/local/libexec/skylight-pmset"
-    static let sudoersPath = "/etc/sudoers.d/skylight-pmset"
-
+    private var sleepRevision = 0
+    private var lastLeaseRead: TimeInterval = 0
+    private var ownsSleepSetting = false {
+        didSet {
+            if oldValue != ownsSleepSetting && monitoringStarted {
+                scheduleMonitor()
+            }
+        }
+    }
+    @Published private(set) var helperInstalled = false
+    @Published private(set) var authorization = LidAuthorization.missing
+    private var authorizationRevision = 0
+    private var helperRefreshTask: Task<Void, Never>?
+    private var hotkeyRecordingOwner: UUID?
+    private var openViewCount = 0
+    private func checkLease(_ uptime: Double) {
+        guard ownsSleepSetting, uptime - lastLeaseRead >= 30 else { return }
+        lastLeaseRead = uptime
+        let revision = sleepRevision
+        sleepOverride.verify { [weak self] value in
+            guard let self, self.sleepRevision == revision, value != true else { return }
+            if self.isActive { self.setActive(false) } else { self.clearClosedLidDisableSleep() }
+            self.helperError = L10n.t("睡眠设置已改变或无法确认，已停止常醒。", "Sleep setting changed or unknown. Awake stopped.")
+        }
+    }
+    private var exiting = false
+    private let guardProcess = LidClient()
+    private lazy var sleepOverride: SleepOverride = {
+        SleepOverride(read: Self.sleepDisabled, disown: guardProcess.disown, alive: guardProcess.heartbeat, write: guardProcess.set)
+    }()
     enum ToggleSource {
         case ui
         case notch
@@ -974,13 +1087,69 @@ final class AwakeManager: ObservableObject {
         case timer
     }
 
+    nonisolated static func dimTarget(base: Float, target: Float, preview: Bool) -> Float {
+        let start = min(1, max(0, base))
+        let end = min(start, max(0, target))
+        return preview ? start - (start - end) * 0.35 : end
+    }
+
+    nonisolated static func dimStage(idle: Double, timeout: Int) -> Int {
+        let lead = min(5, max(1, timeout / 3))
+        return idle >= Double(timeout) ? 2 : (idle >= Double(timeout - lead) ? 1 : 0)
+    }
+
+    @Published private(set) var stopOnClose = false
+    private var lidPort: IONotificationPortRef?
+    private var lidNotification: io_object_t = 0
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+    private var activationObserver: AnyCancellable?
+    private var settingsObserver: AnyCancellable?
+    func toggleLidTimer() {
+        stopOnClose.toggle()
+        guard isActive else {
+            remainingSeconds = stopOnClose ? nil : configuredDurationSeconds
+            return
+        }
+        if stopOnClose {
+            stopCountdownTimer()
+            remainingSeconds = nil
+            didRequestDisplaySleepForClosedLid = false
+            clearClosedLidDisableSleep()
+            receiveLidSample(currentLid())
+        } else {
+            applyClosedLidPolicy()
+            rescheduleTimer()
+        }
+        if monitoringStarted { scheduleMonitor() }
+    }
+
+    func selectTimer(_ preset: AwakeTimerPreset) {
+        if stopOnClose && editingBattery == battery { toggleLidTimer() }
+        editing.timerPreset = preset
+    }
+
+    func registerDashboardAppeared() {
+        let isFirst = openViewCount == 0
+        openViewCount += 1
+        if isFirst {
+            editingBattery = battery
+        }
+    }
+
+    func registerDashboardDisappeared(owner: UUID) {
+        openViewCount = max(0, openViewCount - 1)
+        stopRecordingHotkey(owner: owner)
+    }
+
     // Live runtime state
     @Published private(set) var isActive = false
-    @Published private(set) var helperAuthorized = false
-    @Published private(set) var helperSupportsDisplaySleep = false
+    var helperAuthorized: Bool { authorization == .authorized }
+
     @Published private(set) var systemSleepDisabled = false
     @Published private(set) var helperBusy = false
     @Published var helperError = ""
+    @Published private(set) var authorizationError = ""
     @Published var hotkeyError = ""
     @Published private(set) var accessibilityGranted = AXIsProcessTrusted()
     @Published private(set) var uppercaseTapActive = false
@@ -997,7 +1166,7 @@ final class AwakeManager: ObservableObject {
             if isActive {
                 rescheduleTimer()
             } else {
-                remainingSeconds = configuredDurationSeconds
+                remainingSeconds = stopOnClose ? nil : configuredDurationSeconds
             }
         }
     }
@@ -1014,7 +1183,7 @@ final class AwakeManager: ObservableObject {
                 if isActive {
                     rescheduleTimer()
                 } else {
-                    remainingSeconds = clamped * 60
+                    remainingSeconds = stopOnClose ? nil : clamped * 60
                 }
             }
         }
@@ -1030,14 +1199,275 @@ final class AwakeManager: ObservableObject {
         }
     }
 
+    enum ScreenMode: String, Codable, CaseIterable {
+        case system, lock, unlocked, bright
+        var title: String {
+            switch self {
+            case .system: return L10n.t("系统默认", "System")
+            case .lock: return L10n.t("锁屏", "Lock")
+            case .unlocked: return L10n.t("不锁屏", "Unlocked")
+            case .bright: return L10n.t("不熄屏不锁屏", "Keep On")
+            }
+        }
+    }
+    struct Profile: Codable {
+        var timerPreset: AwakeTimerPreset
+        var customMinutes: Int
+        var closedLidEnabled: Bool
+        var lockOnLidOpen: Bool
+        var idleDimBuiltInEnabled: Bool
+        var idleDimTargetBrightness: Double
+        var idleDimDelayText: String
+        var idleDimDelayUnit: AwakeIdleTimeUnit
+        var keepHotspotEnabled: Bool
+        var showMenuBarLED: Bool
+        var shortcutMode: AwakeShortcutMode
+        var preventUppercaseEnabled: Bool
+        var preventCapsLockSyncOff: Bool
+        var shortcutTriggerEnabled: Bool
+        var mode: ScreenMode
+        var lockText: String
+        var lockUnit: AwakeIdleTimeUnit = .minutes
+        // Missing on v3.2 profiles.
+        var videoProtection: Bool?
+        var protectVideo: Bool {
+            get { videoProtection ?? true }
+            set { videoProtection = newValue }
+        }
+        var hotkey: HotkeyBinding? = nil
+        var delay: Int {
+            min(86400, max(1, min(86400, Int(lockText) ?? 5)) * lockUnit.multiplier)
+        }
+    }
+    @Published private var profiles: [Bool:Profile] = [:]
+    @Published private(set) var battery = false
+    @Published var editingBattery = false {
+        didSet { if isRecordingHotkey { stopRecordingHotkey() } }
+    }
+    @Published private(set) var sleepMinutes: [Bool:Int] = [:]
+    private var lastPowerRead = -10.0
+    private var powerSource: CFRunLoopSource?
+    private var powerObserver: AnyCancellable?
+    private nonisolated static let powerChanged = Notification.Name("Skylight.powerSourceChanged")
+
+    private func observePowerChanges() {
+        guard let source = IOPSNotificationCreateRunLoopSource({ _ in
+            NotificationCenter.default.post(name: AwakeManager.powerChanged, object: nil)
+        }, nil)?.takeRetainedValue() else { return }
+        powerObserver = NotificationCenter.default.publisher(for: Self.powerChanged)
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.updatePower() }
+            }
+        powerSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    }
+    private var mode = ScreenMode.system
+    private var lockSeconds = 300
+    var editing: Profile {
+        get { profiles[editingBattery]! }
+        set { save(newValue, for: editingBattery) }
+    }
+    func setStatusVisible(_ visible: Bool) {
+        guard var profile = profiles[battery] else { return }
+        profile.showMenuBarLED = visible
+        save(profile, for: battery)
+    }
+    private func save(_ profile: Profile, for source: Bool) {
+        var profile = profile
+        profile.idleDimDelayText = String(profile.idleDimDelayText.filter { $0.isASCII && $0.isNumber }.prefix(5))
+        profile.lockText = String(profile.lockText.filter { $0.isASCII && $0.isNumber }.prefix(5))
+        profiles[source] = profile
+        defaults.set(try? JSONEncoder().encode(profile), forKey: source ? "battery32" : "mains32")
+        if source == battery { applyProfile(profile) }
+    }
+    private func applyProfile(_ profile: Profile) {
+        if protectVideo != profile.protectVideo {
+            protectVideo = profile.protectVideo
+            playback = PlaybackIdle()
+            sampleTask?.cancel(); sampleTask = nil
+        }
+        let changed = mode != profile.mode
+        if changed || (mode == .lock && lockSeconds != profile.delay) {
+            lockCheck?.cancel()
+            idleLock = IdleLock()
+            lockUnconfirmed = false
+        }
+        mode = profile.mode
+        lockSeconds = profile.delay
+        if keepScreenAwakeEnabled != (mode == .bright) {
+            keepScreenAwakeEnabled = mode == .bright
+        } else if changed && isActive { syncUserActivityTimer() }
+        if timerPreset != profile.timerPreset { timerPreset = profile.timerPreset }
+        if customMinutes != profile.customMinutes { customMinutes = profile.customMinutes }
+        if closedLidEnabled != profile.closedLidEnabled { closedLidEnabled = profile.closedLidEnabled }
+        if lockOnLidOpen != profile.lockOnLidOpen { lockOnLidOpen = profile.lockOnLidOpen }
+        if idleDimBuiltInEnabled != profile.idleDimBuiltInEnabled { idleDimBuiltInEnabled = profile.idleDimBuiltInEnabled }
+        if idleDimTargetBrightness != profile.idleDimTargetBrightness { idleDimTargetBrightness = profile.idleDimTargetBrightness }
+        if idleDimDelayText != profile.idleDimDelayText { idleDimDelayText = profile.idleDimDelayText }
+        if idleDimDelayUnit != profile.idleDimDelayUnit { idleDimDelayUnit = profile.idleDimDelayUnit }
+        if keepHotspotEnabled != profile.keepHotspotEnabled { keepHotspotEnabled = profile.keepHotspotEnabled }
+        if showMenuBarLED != profile.showMenuBarLED { showMenuBarLED = profile.showMenuBarLED }
+        let newKey = customHotkey != profile.hotkey
+        if newKey {
+            hotkeyController.unregister()
+            customHotkey = profile.hotkey
+        }
+        if shortcutMode != profile.shortcutMode { shortcutMode = profile.shortcutMode }
+        if preventUppercaseEnabled != profile.preventUppercaseEnabled { preventUppercaseEnabled = profile.preventUppercaseEnabled }
+        if preventCapsLockSyncOff != profile.preventCapsLockSyncOff { preventCapsLockSyncOff = profile.preventCapsLockSyncOff }
+        if shortcutTriggerEnabled != profile.shortcutTriggerEnabled { shortcutTriggerEnabled = profile.shortcutTriggerEnabled }
+        else if newKey { syncShortcutActivation() }
+        if monitoringStarted { scheduleMonitor(); prepareLockAlerts() }
+    }
+    private func updatePower() {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let source = IOPSGetProvidingPowerSourceType(snapshot)?.takeUnretainedValue() else { return }
+        receivePower(source as String)
+    }
+
+    func receivePower(_ source: String) {
+        guard !exiting else { return }
+        let next: Bool
+        switch source {
+        case "Battery Power", "UPS Power": next = true
+        case "AC Power": next = false
+        default: return
+        }
+        guard next != battery, let profile = profiles[next] else { return }
+        if isRecordingHotkey { stopRecordingHotkey() }
+        battery = next
+        // Only a real transition should interrupt editing the other profile.
+        editingBattery = next
+        applyProfile(profile)
+        if isActive { rescheduleTimer() }
+    }
+    nonisolated static func displayTimes(_ output: String) -> [Bool:Int] {
+        var result = [Bool:Int]()
+        var source: Bool?
+        for line in output.split(separator: "\n") {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            if line.hasSuffix(":") {
+                source = line.contains("Battery Power") ? true : (line.contains("AC Power") ? false : nil)
+            } else if let source, parts.first == "displaysleep", parts.count == 2,
+                      let minutes = Int(parts[1]), minutes >= 0 { result[source] = minutes }
+        }
+        return result
+    }
+    func refreshDisplayTimes() async {
+        sleepMinutes = await Task.detached(priority: .utility) {
+            Self.displayTimes(AwakeCommandRunner.run("/usr/bin/pmset", ["-g","custom"], timeout: 3).stdout)
+        }.value
+    }
+
+    struct PlaybackIdle {
+        var lastVideo: TimeInterval?
+        var watching = false
+        var nextCheck: TimeInterval = 0
+        static func isVideo(type: String, name: String, process: String) -> Bool {
+            guard ["PreventUserIdleDisplaySleep", "NoDisplaySleepAssertion"].contains(type) else { return false }
+            let label = name.lowercased()
+            if label.contains("paused") || label.contains("inactive") { return false }
+            if label.contains("audio") && !label.contains("video") { return false }
+            return ["video", "movie playback"].contains(where: label.contains)
+                || ["iina", "vlc", "mpv", "quicktime player", "tv", "infuse"].contains(process.lowercased())
+        }
+        static func playing() -> Bool {
+            var result: Unmanaged<CFDictionary>?
+            guard IOPMCopyAssertionsByProcess(&result) == kIOReturnSuccess,
+                  let rows = result?.takeRetainedValue() as? [NSNumber:[[String:Any]]] else { return false }
+            for (pid, entries) in rows where pid.int32Value != getpid() {
+                for entry in entries {
+                    guard (entry["AssertLevel"] as? NSNumber)?.intValue != 0,
+                          let type = entry["AssertType"] as? String else { continue }
+                    if isVideo(type: type, name: entry["AssertName"] as? String ?? "",
+                               process: entry["Process Name"] as? String ?? "") { return true }
+                }
+            }
+            return false
+        }
+        mutating func elapsed(raw: Double, now: Double, threshold: Double, force: Bool = false, query: () -> Bool) -> Double {
+            if raw < 1 { lastVideo = nil; nextCheck = 0; watching = false }
+            if raw >= min(5, max(1, threshold - 1)) && (force || now >= nextCheck || (lastVideo == nil && raw >= threshold && nextCheck > now + 1)) {
+                let active = query()
+                if active || watching { lastVideo = now }
+                watching = active
+                nextCheck = now + (raw >= threshold ? 1 : min(3, threshold - raw))
+            }
+            if watching { return 0 }
+            return min(raw, lastVideo.map { max(0, now - $0) } ?? raw)
+        }
+    }
+    private var protectVideo = true
+    private var playback = PlaybackIdle()
+    private var lockCheck: Task<Void, Never>?
+    private var sampleTask: Task<Void, Never>?
+    private func effectiveIdle() -> Double {
+        let raw = Self.readUserIdleSeconds()
+        guard protectVideo else { return raw }
+        let now = ProcessInfo.processInfo.systemUptime
+        let threshold = Double(min(mode == .lock ? lockSeconds : 86400,
+                                   idleDimBuiltInEnabled ? idleDimTimeoutSeconds : 86400))
+        if raw < 1 { playback = PlaybackIdle() }
+        if raw >= min(5, max(1, threshold - 1)), now >= playback.nextCheck, sampleTask == nil {
+            sampleTask = Task { [weak self] in
+                let playing = await Task.detached(priority: .utility) { PlaybackIdle.playing() }.value
+                guard !Task.isCancelled, let self else { return }
+                self.sampleTask = nil
+                _ = self.playback.elapsed(raw: Self.readUserIdleSeconds(),
+                    now: ProcessInfo.processInfo.systemUptime, threshold: threshold, force: true) { playing }
+            }
+        }
+        if playback.watching { return 0 }
+        return min(raw, playback.lastVideo.map { max(0, now - $0) } ?? raw)
+    }
+
+    private var requestedLockAlerts = false
+    @Published private(set) var lockAlertsUnavailable = false
+    private func prepareLockAlerts() {
+        guard isActive, mode == .lock || lockOnLidOpen else { return }
+        if !requestedLockAlerts {
+            requestedLockAlerts = true
+            Task { [weak self] in
+                let granted = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                self?.lockAlertsUnavailable = granted != true
+            }
+        } else if lockAlertsUnavailable {
+            refreshLockAlertStatus()
+        }
+    }
+
+    func refreshLockAlertStatus() {
+        guard requestedLockAlerts || lockAlertsUnavailable else { return }
+        Task { [weak self] in
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            let available = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            self?.lockAlertsUnavailable = !available
+        }
+    }
+
+    struct IdleLock {
+        var sent = false
+        mutating func due(idle: Double, seconds: Int) -> Bool {
+            guard idle.isFinite, idle >= Double(min(86400, max(1, seconds))) else {
+                sent = false
+                return false
+            }
+            guard !sent else { return false }
+            sent = true
+            return true
+        }
+    }
+    private var idleLock = IdleLock()
+    @Published private(set) var lockUnconfirmed = false
     @Published var keepScreenAwakeEnabled: Bool {
         didSet {
             defaults.set(keepScreenAwakeEnabled, forKey: Keys.keepScreenAwakeEnabled)
+            idleLock = IdleLock()
             if keepScreenAwakeEnabled {
                 didRequestDisplaySleepForClosedLid = false
             }
             if isActive {
-                if !keepScreenAwakeEnabled && displayDimmer.isDimmed {
+                if keepScreenAwakeEnabled && isIdleDimmed {
                     displayDimmer.restore(animated: !isLidClosed)
                     isIdleDimmed = false
                 }
@@ -1069,14 +1499,14 @@ final class AwakeManager: ObservableObject {
             }
             defaults.set(clamped, forKey: Keys.idleDimTargetBrightness)
             if isIdleDimmed && !isLidClosed {
-                displayDimmer.dim(to: Float(clamped), animated: false)
+                syncDisplayDimmingAndClosedLid()
             }
         }
     }
 
     @Published var idleDimDelayText: String {
         didSet {
-            let filtered = idleDimDelayText.filter(\.isNumber)
+            let filtered = idleDimDelayText.filter { $0.isASCII && $0.isNumber }
             if filtered != idleDimDelayText {
                 idleDimDelayText = filtered
                 return
@@ -1196,7 +1626,7 @@ final class AwakeManager: ObservableObject {
         return max(3, min(86_400, clampedVal * idleDimDelayUnit.multiplier))
     }
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private var systemAssertionID: IOPMAssertionID = 0
     private var displayAssertionID: IOPMAssertionID = 0
     private var hasSystemAssertion = false
@@ -1235,11 +1665,20 @@ final class AwakeManager: ObservableObject {
     private var secureInputOverrideActive = false
     private var secureInputWriteInFlight = false
 
-    private var lastObservedLidClosed: Bool? = nil
+    struct LidTracker {
+        var closed: Bool?
+        mutating func opened(on sample: Bool?) -> Bool {
+            guard let sample else { return false }
+            defer { closed = sample }
+            return closed == true && !sample
+        }
+    }
+    private var lidTracker = LidTracker()
     private var didRequestDisplaySleepForClosedLid = false
     private var monitoringStarted = false
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let savedPreset = AwakeTimerPreset(rawValue: defaults.string(forKey: Keys.timerPreset) ?? "") ?? .off
         self.timerPreset = savedPreset
         let savedCustomMin = defaults.object(forKey: Keys.customMinutes) as? Int ?? 45
@@ -1251,7 +1690,7 @@ final class AwakeManager: ObservableObject {
         self.keepScreenAwakeEnabled = defaults.object(forKey: Keys.keepScreenAwakeEnabled) as? Bool ?? legacyScreenOn
         self.idleDimBuiltInEnabled = defaults.object(forKey: Keys.idleDimBuiltInEnabled) as? Bool ?? false
         let savedDimBrightness = defaults.object(forKey: Keys.idleDimTargetBrightness) as? Double ?? 0.0
-        self.idleDimTargetBrightness = min(max(savedDimBrightness, 0), 1)
+        self.idleDimTargetBrightness = (min(max(savedDimBrightness, 0), 1) * 10).rounded() / 10
         self.idleDimDelayText = defaults.string(forKey: Keys.idleDimDelayText) ?? "3"
         self.idleDimDelayUnit = AwakeIdleTimeUnit(rawValue: defaults.string(forKey: Keys.idleDimDelayUnit) ?? "") ?? .minutes
         self.lockOnLidOpen = defaults.object(forKey: Keys.lockOnLidOpen) as? Bool ?? false
@@ -1270,16 +1709,29 @@ final class AwakeManager: ObservableObject {
         }
 
         self.remainingSeconds = configuredDurationSeconds
-        self.lastCapsLockState = capsLockReader.currentState() ?? Self.readFallbackCapsLock()
-        let initialLid = Self.readClamshellClosed()
+        let initialLid = currentLid()
         self.isLidClosed = initialLid ?? false
-        self.lastObservedLidClosed = initialLid
+        self.lidTracker.closed = initialLid
+        var legacy = Profile(timerPreset: timerPreset, customMinutes: customMinutes, closedLidEnabled: closedLidEnabled, lockOnLidOpen: lockOnLidOpen, idleDimBuiltInEnabled: idleDimBuiltInEnabled, idleDimTargetBrightness: idleDimTargetBrightness, idleDimDelayText: idleDimDelayText, idleDimDelayUnit: idleDimDelayUnit, keepHotspotEnabled: keepHotspotEnabled, showMenuBarLED: showMenuBarLED, shortcutMode: shortcutMode, preventUppercaseEnabled: preventUppercaseEnabled, preventCapsLockSyncOff: preventCapsLockSyncOff, shortcutTriggerEnabled: shortcutTriggerEnabled,
+            mode: keepScreenAwakeEnabled ? .bright : (defaults.bool(forKey: "awakeIdleLock") ? .lock : .system),
+            lockText: String(min(1440, max(1, defaults.object(forKey: "awakeLockMinutes") as? Int ?? 5))))
+        legacy.hotkey = customHotkey
+        for source in [false,true] {
+            let key = source ? "battery32" : "mains32"
+            profiles[source] = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Profile.self, from: $0) } ?? legacy
+            if defaults.data(forKey: key) == nil { defaults.set(try? JSONEncoder().encode(legacy), forKey: key) }
+        }
     }
 
     /// Must be called after NSApplication has started (never synchronously inside App.init).
     func startMonitoring() {
         guard !monitoringStarted else { return }
         monitoringStarted = true
+        lastCapsLockState = readCurrentHardwareCapsLock()
+        observePowerChanges()
+        updatePower()
+        editingBattery = battery
+        applyProfile(editing)
 
         // Crash recovery: restore brightness if a previous run died while dimmed.
         if displayDimmer.isDimmed {
@@ -1303,7 +1755,7 @@ final class AwakeManager: ObservableObject {
         setupLifecycleAndSignalCleanup()
 
         Task { [weak self] in
-            await self?.refreshHelperStatus(recoverStaleDisableSleep: true)
+            await self?.refreshHelperStatus()
             await self?.syncInitialCapsLockIfNeeded()
         }
     }
@@ -1328,11 +1780,14 @@ final class AwakeManager: ObservableObject {
             return L10n.t("已关闭", "Off")
         }
         var parts: [String] = []
-        if closedLidEnabled && helperAuthorized && systemSleepDisabled {
+        if stopOnClose { return L10n.t("合盖即关", "Off on Close") }
+        if closedLidEnabled && helperAuthorized && ownsSleepSetting && systemSleepDisabled {
             parts.append(L10n.t("合盖不休眠", "Closed-Lid"))
         } else {
             parts.append(L10n.t("防空闲休眠", "Idle Awake"))
         }
+        if mode == .lock { parts.append(L10n.t("空闲锁屏", "Idle Lock")) }
+        if mode == .unlocked { parts.append(L10n.t("不锁屏", "Unlocked")) }
         if keepScreenAwakeEnabled {
             parts.append(L10n.t("不熄屏·不锁屏", "No Dim / Lock"))
         }
@@ -1340,6 +1795,7 @@ final class AwakeManager: ObservableObject {
     }
 
     var formattedCountdown: String {
+        if stopOnClose { return L10n.t("合盖", "Lid") }
         guard let secs = remainingSeconds else { return "∞" }
         let clamped = max(0, secs)
         let hours = clamped / 3600
@@ -1370,8 +1826,21 @@ final class AwakeManager: ObservableObject {
         setActive(!isActive, source: source)
     }
 
+    private func currentLid() -> Bool? {
+        #if SKYLIGHT_TEST
+        return false
+        #else
+        return Self.readClamshellClosed()
+        #endif
+    }
+
     func setActive(_ active: Bool, source: ToggleSource = .ui) {
         guard active != isActive else { return }
+        if active && ProcessInfo.processInfo.thermalState == .critical {
+            helperError = L10n.t("系统温度过高，请降温后再开启。", "System is too hot. Allow it to cool first.")
+            return
+        }
+        if !active { stopOnClose = false }
         helperError = ""
         cancelPendingCapsLockOff()
         cancelPendingInputSourceRecovery()
@@ -1392,8 +1861,27 @@ final class AwakeManager: ObservableObject {
             restoreSecureInputOverrideIfNeeded(restoreHardwareOn: false)
         }
 
+        idleLock = IdleLock()
+        lockUnconfirmed = false
+        lockCheck?.cancel()
+        sampleTask?.cancel(); sampleTask = nil
+        playback = PlaybackIdle()
+        if active {
+            let lid = currentLid()
+            lidTracker.closed = lid
+            if let lid { isLidClosed = lid }
+        }
         isActive = active
+        if active && stopOnClose && lidTracker.closed == true { setActive(false); return }
+        if monitoringStarted { scheduleMonitor() }
 
+        #if SKYLIGHT_TEST
+        if !monitoringStarted {
+            if active { rescheduleTimer() }
+            else { stopCountdownTimer(); remainingSeconds = configuredDurationSeconds }
+            return
+        }
+        #endif
         // Sync physical Caps Lock LED via confirmed background writer when triggered externally,
         // while never trapping the user in ALL CAPS if Prevent All-Caps lacks Accessibility access.
         if isCapsLockTriggerActive && source != .capsLock {
@@ -1410,6 +1898,7 @@ final class AwakeManager: ObservableObject {
         }
 
         if active {
+            prepareLockAlerts()
             syncIOPMAssertions()
             syncUserActivityTimer()
             applyClosedLidPolicy()
@@ -1420,10 +1909,9 @@ final class AwakeManager: ObservableObject {
             syncDisplayDimmingAndClosedLid()
             syncSecureInputCapsLockOverride()
         } else {
-            let shouldSleepAfterTimer = (source == .timer && Self.readClamshellClosed() == true)
             releaseIOPMAssertions()
             syncUserActivityTimer()
-            clearClosedLidDisableSleep(requestSystemSleepAfter: shouldSleepAfterTimer)
+            clearClosedLidDisableSleep()
             stopCountdownTimer()
             remainingSeconds = configuredDurationSeconds
             dedicatedTap.stop()
@@ -1434,8 +1922,11 @@ final class AwakeManager: ObservableObject {
     }
 
     private func syncShortcutActivation() {
+        if monitoringStarted { scheduleMonitor() }
         if isCustomHotkeyTriggerActive, let binding = customHotkey {
-            _ = hotkeyController.register(binding)
+            if !hotkeyController.register(binding) {
+                hotkeyError = L10n.t("该配置的快捷键已被占用。", "Shortcut unavailable for this profile.")
+            } else { hotkeyError = "" }
         } else {
             hotkeyController.unregister()
         }
@@ -1451,9 +1942,10 @@ final class AwakeManager: ObservableObject {
 
     // MARK: - Hotkey Recorder
 
-    func startRecordingHotkey() {
+    func startRecordingHotkey(owner: UUID? = nil) {
         stopRecordingHotkey()
         hotkeyError = ""
+        hotkeyRecordingOwner = owner
         isRecordingHotkey = true
         hotkeyController.suspend()
         NSApp.activate(ignoringOtherApps: true)
@@ -1465,8 +1957,11 @@ final class AwakeManager: ObservableObject {
             }
             if let binding = HotkeyBinding.from(event: event) {
                 self.stopRecordingHotkey(resumeExisting: false)
-                if self.hotkeyController.register(binding) {
-                    self.customHotkey = binding
+                if self.editingBattery != self.battery {
+                    self.editing.hotkey = binding
+                    self.syncShortcutActivation()
+                } else if self.hotkeyController.register(binding) {
+                    self.editing.hotkey = binding
                     self.hotkeyError = ""
                 } else {
                     self.hotkeyError = L10n.t("该快捷键已被系统或其他应用占用，请换一个组合。", "Shortcut is already in use by another app.")
@@ -1477,9 +1972,13 @@ final class AwakeManager: ObservableObject {
         }
     }
 
-    func stopRecordingHotkey(resumeExisting: Bool = true) {
+    func stopRecordingHotkey(resumeExisting: Bool = true, owner: UUID? = nil) {
+        if let owner, let activeOwner = hotkeyRecordingOwner, activeOwner != owner {
+            return
+        }
         let wasRecording = isRecordingHotkey
         isRecordingHotkey = false
+        hotkeyRecordingOwner = nil
         if let monitor = hotkeyRecorderMonitor {
             NSEvent.removeMonitor(monitor)
             hotkeyRecorderMonitor = nil
@@ -1492,14 +1991,14 @@ final class AwakeManager: ObservableObject {
     func clearCustomHotkey() {
         stopRecordingHotkey(resumeExisting: false)
         hotkeyError = ""
-        customHotkey = nil
-        hotkeyController.unregister()
+        editing.hotkey = nil
+        syncShortcutActivation()
     }
 
     // MARK: - Accessibility Permission & Uppercase Tap
 
     func requestAccessibilityPermission() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let key = "AXTrustedCheckOptionPrompt"
         let options = [key: true] as CFDictionary
         accessibilityGranted = AXIsProcessTrustedWithOptions(options)
         if !accessibilityGranted,
@@ -1633,7 +2132,10 @@ final class AwakeManager: ObservableObject {
     private func syncUserActivityTimer() {
         userActivityTimer?.invalidate()
         userActivityTimer = nil
-        guard isActive && keepScreenAwakeEnabled else { return }
+        guard isActive && mode != .system else {
+            releaseActivityPulse()
+            return
+        }
         declareUserActivityPulse()
         let timer = Timer(timeInterval: 30.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -1646,6 +2148,10 @@ final class AwakeManager: ObservableObject {
     }
 
     private func declareUserActivityPulse() {
+        guard isActive, mode != .system, !isLidClosed, !lockUnconfirmed,
+              (mode == .bright || CGDisplayIsAsleep(CGMainDisplayID()) == 0),
+              Self.isScreenLocked() == false,
+              !(mode == .lock && idleLock.sent) else { return }
         // Resets macOS idle screensaver & automatic lock timers without moving the cursor.
         var id = userActivityAssertionID
         let status = IOPMAssertionDeclareUserActivity(
@@ -1658,7 +2164,15 @@ final class AwakeManager: ObservableObject {
         }
     }
 
+    private func releaseActivityPulse() {
+        if userActivityAssertionID != 0 {
+            IOPMAssertionRelease(userActivityAssertionID)
+            userActivityAssertionID = 0
+        }
+    }
+
     private func releaseIOPMAssertions() {
+        releaseActivityPulse()
         if hasSystemAssertion {
             IOPMAssertionRelease(systemAssertionID)
             systemAssertionID = 0
@@ -1673,7 +2187,8 @@ final class AwakeManager: ObservableObject {
 
     // MARK: - Built-In Display Dimming (Closed-Lid & Idle) + Closed-Lid Display Sleep
 
-    private func syncDisplayDimmingAndClosedLid() {
+    private func syncDisplayDimmingAndClosedLid(sample: Bool? = nil, cachedIdle: Double? = nil) {
+        guard monitoringStarted else { return }
         guard isActive else {
             if displayDimmer.isDimmed {
                 displayDimmer.restore()
@@ -1683,18 +2198,19 @@ final class AwakeManager: ObservableObject {
             return
         }
 
-        let lidClosed = (Self.readClamshellClosed() == true)
-        if keepScreenAwakeEnabled {
+        let lidClosed = sample ?? Self.readClamshellClosed() ?? isLidClosed
+        if keepScreenAwakeEnabled || (idleDimBuiltInEnabled && !lidClosed) {
             didRequestDisplaySleepForClosedLid = false
             if lidClosed && hasDisplayAssertion {
                 // Priority 1: Closed-lid thermal/panel protection immediately dims built-in backlight to 0.
                 displayDimmer.dim(to: 0.0, animated: false)
                 if isIdleDimmed { isIdleDimmed = false }
-            } else if idleDimBuiltInEnabled && !lidClosed {
-                // Priority 2: Smooth perceptual nonlinear idle dimming (external monitors stay fully lit & unlocked).
-                let idle = Self.readUserIdleSeconds()
-                if idle >= TimeInterval(idleDimTimeoutSeconds) {
-                    if displayDimmer.dim(to: Float(idleDimTargetBrightness), animated: true) {
+            } else if !keepScreenAwakeEnabled && idleDimBuiltInEnabled && !lidClosed {
+                // Priority 2: Dim only the built-in panel. System sleep and lock policies still apply.
+                let idle = cachedIdle ?? effectiveIdle()
+                let stage = Self.dimStage(idle: idle, timeout: idleDimTimeoutSeconds)
+                if stage > 0 {
+                    if displayDimmer.dim(to: Float(idleDimTargetBrightness), animated: true, preview: stage == 1) {
                         if !isIdleDimmed { isIdleDimmed = true }
                     }
                 } else {
@@ -1719,21 +2235,18 @@ final class AwakeManager: ObservableObject {
                 return
             }
             // When closed with no external display and screen-awake OFF, explicitly sleep display backlight.
-            guard !didRequestDisplaySleepForClosedLid,
+            guard !stopOnClose, !didRequestDisplaySleepForClosedLid,
                   closedLidEnabled,
                   helperAuthorized,
-                  helperSupportsDisplaySleep,
+                  ownsSleepSetting,
                   Self.hasExternalDisplayConnected() == false else {
                 return
             }
             didRequestDisplaySleepForClosedLid = true
-            let helper = Self.installedHelperPath
-            Task.detached(priority: .utility) {
-                let res = AwakeCommandRunner.run("/usr/bin/sudo", ["-n", helper, "display-sleep"], timeout: 6)
-                if res.status != 0 {
-                    await MainActor.run { [weak self] in
-                        self?.didRequestDisplaySleepForClosedLid = false
-                    }
+            let revision = sleepRevision
+            sleepOverride.display(guardProcess) { [weak self] ok in
+                if !ok, self?.sleepRevision == revision {
+                    self?.helperError = L10n.t("未能确认内建屏幕已熄灭。", "Display sleep unconfirmed.")
                 }
             }
         }
@@ -1741,185 +2254,157 @@ final class AwakeManager: ObservableObject {
 
     // MARK: - Privileged Closed-Lid Helper
 
-    func refreshHelperStatus(recoverStaleDisableSleep: Bool = false) async {
-        let installedPath = Self.installedHelperPath
-        let result = await Task.detached(priority: .utility) { () -> (Bool, Bool, Bool) in
-            let exists = FileManager.default.isExecutableFile(atPath: installedPath)
-            var authorized = false
-            var supportsDisplaySleep = false
-            if exists {
-                let checkOn = AwakeCommandRunner.run("/usr/bin/sudo", ["-n", "-l", installedPath, "on"], timeout: 4)
-                authorized = (checkOn.status == 0)
-                if authorized {
-                    let checkDisp = AwakeCommandRunner.run("/usr/bin/sudo", ["-n", "-l", installedPath, "display-sleep"], timeout: 4)
-                    supportsDisplaySleep = (checkDisp.status == 0)
-                }
-            }
-            let pm = AwakeCommandRunner.run("/usr/bin/pmset", ["-g"], timeout: 5)
-            let disabled = Self.parseSleepDisabled(pm.stdout)
-            return (authorized, supportsDisplaySleep, disabled)
-        }.value
-
-        helperAuthorized = result.0
-        helperSupportsDisplaySleep = result.1
-        systemSleepDisabled = result.2
-
-        if recoverStaleDisableSleep && !isActive && result.2 && result.0 {
-            clearClosedLidDisableSleep(requestSystemSleepAfter: false)
-        }
-    }
-
-    func installClosedLidHelper() {
+    func refreshHelperStatus() async {
         guard !helperBusy else { return }
-        guard let bundledURL = Bundle.main.url(forResource: "skylight-pmset", withExtension: nil),
-              FileManager.default.isExecutableFile(atPath: bundledURL.path) else {
-            helperError = L10n.t("未找到内置的 skylight-pmset 辅助工具，请重新构建应用。", "Bundled skylight-pmset helper not found.")
+        if let existing = helperRefreshTask {
+            await existing.value
             return
         }
-
-        let user = NSUserName()
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-        guard !user.isEmpty, user.unicodeScalars.allSatisfy({ allowed.contains($0) }) else {
-            helperError = L10n.t("无法识别当前系统用户名。", "Invalid macOS username.")
-            return
-        }
-
-        helperBusy = true
-        helperError = ""
-
-        let srcPath = Self.shellQuoted(bundledURL.path)
-        let dstPath = Self.shellQuoted(Self.installedHelperPath)
-        let sudoersDst = Self.shellQuoted(Self.sudoersPath)
-        let sudoersLine = "\(user) ALL=(root) NOPASSWD: \(Self.installedHelperPath) on, \(Self.installedHelperPath) off, \(Self.installedHelperPath) display-sleep"
-
-        let scriptBody = """
-        set -e
-        /bin/mkdir -p /usr/local/libexec
-        /bin/cp -f \(srcPath) \(dstPath)
-        /usr/sbin/chown root:wheel \(dstPath)
-        /bin/chmod 755 \(dstPath)
-        TMP_SUDOERS=$(/usr/bin/mktemp /tmp/skylight-sudoers.XXXXXX)
-        /bin/cat <<'EOF' > "$TMP_SUDOERS"
-        # Skylight v2.0 scoped pmset helper rule
-        \(sudoersLine)
-        EOF
-        /bin/chmod 440 "$TMP_SUDOERS"
-        /usr/sbin/visudo -cf "$TMP_SUDOERS" >/dev/null
-        /usr/sbin/chown root:wheel "$TMP_SUDOERS"
-        /bin/mv -f "$TMP_SUDOERS" \(sudoersDst)
-        /bin/chmod 440 \(sudoersDst)
-        """
-
-        Task.detached(priority: .userInitiated) {
-            let outcome = Self.runAdminShellScript(scriptBody)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.helperBusy = false
-                if let errorMessage = outcome,
-                   !errorMessage.contains("-128") && !errorMessage.localizedCaseInsensitiveContains("cancel") {
-                    self.helperError = errorMessage
-                } else {
-                    self.helperError = ""
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { self.helperRefreshTask = nil }
+            self.authorizationRevision += 1
+            let token = self.authorizationRevision
+            let revision = self.sleepRevision
+            let result = await Task.detached(priority: .utility) {
+                let legacy = LidAuthorization.legacyExists
+                let status = LidAuthorization.service.status
+                let state = LidAuthorization.resolve(legacy: legacy, signed: LidAuthorization.identity != nil, status: status)
+                let pm = AwakeCommandRunner.run("/usr/bin/pmset", ["-g"], timeout: 5)
+                return (state, legacy || status == .enabled || status == .requiresApproval,
+                        pm.status == 0 ? LidService.disabled(pm.stdout) : nil)
+            }.value
+            guard !self.exiting, token == self.authorizationRevision, !self.helperBusy else { return }
+            let previous = self.helperAuthorized
+            self.authorization = result.0
+            self.helperInstalled = result.1
+            if self.authorization != .legacy { self.defaults.removeObject(forKey: "helperExpiry34") }
+            if revision == self.sleepRevision, let disabled = result.2 {
+                self.systemSleepDisabled = disabled
+                if disabled && !self.ownsSleepSetting && self.helperError.isEmpty {
+                    self.helperError = L10n.t("系统已禁止睡眠，请确认后再收纳。", "Sleep already disabled. Check before packing.")
                 }
             }
-            await self.refreshHelperStatus()
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                if self.isActive && self.closedLidEnabled && self.helperAuthorized {
-                    self.applyClosedLidPolicy()
-                    self.syncDisplayDimmingAndClosedLid()
-                }
-            }
+            if previous && !self.helperAuthorized { self.clearClosedLidDisableSleep() }
+            if !previous && self.helperAuthorized { self.authorizationError = "" }
+            if !previous && self.helperAuthorized && self.isActive && self.closedLidEnabled && !self.stopOnClose { self.applyClosedLidPolicy() }
         }
+        helperRefreshTask = task
+        await task.value
     }
 
-    func uninstallClosedLidHelper() {
-        guard !helperBusy else { return }
+    func installClosedLidHelper() { changeAuthorization(remove: false) }
+    func uninstallClosedLidHelper() { changeAuthorization(remove: true) }
+
+    private func changeAuthorization(remove: Bool) {
+        guard !helperBusy, !exiting, remove || !stopOnClose else { return }
+        guard remove || LidAuthorization.identity != nil else {
+            authorizationError = L10n.t("此版本未通过签名验证，无法启用合盖助手。", "Lid service signature verification failed.")
+            return
+        }
         helperBusy = true
-        helperError = ""
-
-        let dstPath = Self.shellQuoted(Self.installedHelperPath)
-        let sudoersDst = Self.shellQuoted(Self.sudoersPath)
-        let scriptBody = """
-        set -e
-        /usr/bin/pmset -a disablesleep 0 || true
-        /bin/rm -f \(sudoersDst) \(dstPath)
-        """
-
-        Task.detached(priority: .userInitiated) {
-            let outcome = Self.runAdminShellScript(scriptBody)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.helperBusy = false
-                if let errorMessage = outcome,
-                   !errorMessage.contains("-128") && !errorMessage.localizedCaseInsensitiveContains("cancel") {
-                    self.helperError = errorMessage
-                }
+        authorizationError = ""
+        authorizationRevision += 1
+        sleepRevision += 1
+        let lease = sleepOverride
+        Task {
+            let failure = L10n.t("未能确认恢复休眠，已保留授权。", "Restore unconfirmed. Authorization retained.")
+            let error = await Task.detached(priority: .userInitiated) { () -> String? in
+                LidAuthorization.prepare(restore: lease.restore, legacy: { LidAuthorization.legacyExists },
+                                         read: Self.sleepDisabled, clean: {
+                    // Only remove the two known legacy files. Never install a sudo rule.
+                    let script = """
+                    set -eu
+                    if [ -L /private/etc/sudoers.d ]; then exit 1; fi
+                    if [ -d /private/etc/sudoers.d ]; then
+                        [ "$(/usr/bin/stat -f %u /private/etc/sudoers.d)" = 0 ] || exit 1
+                        [ "$(( 0$(/usr/bin/stat -f %p /private/etc/sudoers.d) & 022 ))" = 0 ] || exit 1
+                    fi
+                    for dir in /usr/local /usr/local/libexec; do
+                        [ ! -L "$dir" ] || exit 1
+                        if [ -d "$dir" ]; then
+                            [ "$(( 0$(/usr/bin/stat -f %p "$dir") & 002 ))" = 0 ] || exit 1
+                        fi
+                    done
+                    /bin/rm -f /private/etc/sudoers.d/skylight-pmset /usr/local/libexec/skylight-pmset
+                    """
+                    return Self.runAdminShellScript(script)
+                }, failure: failure)
+            }.value
+            if let error { authorizationError = error }
+            else {
+                ownsSleepSetting = false
+                let service = LidAuthorization.service
+                do {
+                    switch LidAuthorization.change(remove: remove, status: service.status) {
+                    case .unregister: try await service.unregister()
+                    case .register: try service.register()
+                    case .settings, .none: break
+                    }
+                    if !remove && service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                } catch { authorizationError = error.localizedDescription }
             }
-            await self.refreshHelperStatus()
+            let wasAuthorized = helperAuthorized
+            helperBusy = false
+            await refreshHelperStatus()
+            if wasAuthorized && helperAuthorized && isActive && closedLidEnabled && !stopOnClose && !ownsSleepSetting {
+                applyClosedLidPolicy()
+            }
         }
     }
 
     private func applyClosedLidPolicy() {
-        guard isActive else { return }
-        if !closedLidEnabled {
-            clearClosedLidDisableSleep(requestSystemSleepAfter: false)
+        guard isActive, !helperBusy, !exiting else { return }
+        guard closedLidEnabled && !stopOnClose else {
+            clearClosedLidDisableSleep()
             return
         }
         guard helperAuthorized else { return }
-        let helper = Self.installedHelperPath
-        Task.detached(priority: .userInitiated) {
-            let res = AwakeCommandRunner.run("/usr/bin/sudo", ["-n", helper, "on"], timeout: 8)
-            let pm = AwakeCommandRunner.run("/usr/bin/pmset", ["-g"], timeout: 5)
-            let disabled = Self.parseSleepDisabled(pm.stdout)
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.systemSleepDisabled = disabled
-                if res.status != 0 || !disabled {
-                    self.helperError = L10n.t("合盖防睡眠启用失败，请重新授权。", "Failed to enable closed-lid sleep override.")
-                } else {
-                    self.helperError = ""
-                    self.syncDisplayDimmingAndClosedLid()
-                }
+        setSleepOverride(true)
+    }
+
+    private func clearClosedLidDisableSleep() {
+        setSleepOverride(false)
+    }
+
+    private func setSleepOverride(_ enabled: Bool) {
+        guard !exiting else { return }
+        #if SKYLIGHT_TEST
+        if !monitoringStarted { return }
+        #endif
+        sleepRevision += 1
+        let revision = sleepRevision
+        sleepOverride.submit(enabled, ownership: { [weak self] owned in
+            self?.ownsSleepSetting = owned
+        }) { [weak self] state in
+            guard let self, self.sleepRevision == revision, !self.exiting else { return }
+            if let state { self.systemSleepDisabled = state }
+            if enabled && state != true && self.isActive {
+                self.authorizationError = L10n.t("合盖助手未响应，请检查后台服务。", "Check the lid background service.")
+                Task { await self.refreshHelperStatus() }
+                return
+            }
+            guard let state, !enabled || state else {
+                self.helperError = L10n.t("无法确认系统睡眠设置，请检查授权。", "Cannot verify sleep settings. Check authorization.")
+                return
+            }
+            if enabled && self.ownsSleepSetting {
+                self.helperError = ""
+                self.authorizationError = ""
+                self.syncDisplayDimmingAndClosedLid()
+            } else if state {
+                self.helperError = L10n.t("系统仍禁止休眠，可能由其他程序设置。请确认休眠后再收纳。", "Sleep remains disabled externally. Verify sleep before packing.")
             }
         }
     }
 
-    private func clearClosedLidDisableSleep(requestSystemSleepAfter: Bool) {
-        let shouldRunHelper = helperAuthorized || systemSleepDisabled
-        let helper = Self.installedHelperPath
-        Task.detached(priority: .userInitiated) {
-            if shouldRunHelper && FileManager.default.isExecutableFile(atPath: helper) {
-                _ = AwakeCommandRunner.run("/usr/bin/sudo", ["-n", helper, "off"], timeout: 8)
-            }
-            let pm = AwakeCommandRunner.run("/usr/bin/pmset", ["-g"], timeout: 5)
-            let disabled = Self.parseSleepDisabled(pm.stdout)
-            await MainActor.run { [weak self] in
-                self?.systemSleepDisabled = disabled
-            }
-            // When an auto-off timer expires with the lid closed, macOS will not
-            // immediately sleep from `disablesleep 0` alone; explicitly request sleep.
-            if requestSystemSleepAfter && !disabled {
-                _ = AwakeCommandRunner.run("/usr/bin/pmset", ["sleepnow"], timeout: 5)
-            }
-        }
+    nonisolated private static func sleepDisabled() -> Bool? {
+        let pm = AwakeCommandRunner.run("/usr/bin/pmset", ["-g"], timeout: 4)
+        return pm.status == 0 ? parseSleepDisabled(pm.stdout) : nil
     }
 
-    nonisolated private static func parseSleepDisabled(_ output: String) -> Bool {
-        for rawLine in output.split(separator: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.hasPrefix("SleepDisabled") {
-                let parts = line.split(whereSeparator: { $0.isWhitespace })
-                if parts.count >= 2, parts[1] == "1" {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    nonisolated private static func shellQuoted(_ text: String) -> String {
-        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    nonisolated static func parseSleepDisabled(_ output: String) -> Bool? {
+        LidService.disabled(output)
     }
 
     nonisolated private static func runAdminShellScript(_ script: String) -> String? {
@@ -1933,13 +2418,14 @@ final class AwakeManager: ObservableObject {
             return nil
         }
         let msg = res.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-        return msg.isEmpty ? "Authorization failed (exit \(res.status))." : msg
+        return msg.isEmpty ? L10n.t("授权失败（退出码 \(res.status)）。", "Authorization failed (exit \(res.status)).") : msg
     }
 
     // MARK: - Countdown Timer
 
     private func rescheduleTimer() {
         stopCountdownTimer()
+        if stopOnClose { remainingSeconds = nil; return }
         guard let duration = configuredDurationSeconds else {
             deadline = nil
             remainingSeconds = nil
@@ -1986,7 +2472,59 @@ final class AwakeManager: ObservableObject {
         }
     }
 
+    // kIOPMMessageClamshellStateChange is a C macro unavailable in Swift.
+    // Bit zero is the actual switch, bit one only describes sleep policy.
+    nonisolated static func isCloseEvent(_ message: UInt32, bits: Int) -> Bool {
+        message == 0xe0034100 && bits & 1 != 0
+    }
+
+    func receiveLidSample(_ closed: Bool?) {
+        if isActive && stopOnClose && closed == true { setActive(false) }
+    }
+
+    private func observeLid() {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return }
+        defer { IOObjectRelease(root) }
+        guard let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        let status = IOServiceAddInterestNotification(port, root, kIOGeneralInterest, { context, _, message, value in
+            guard let context, AwakeManager.isCloseEvent(message, bits: Int(bitPattern: value)) else { return }
+            let manager = Unmanaged<AwakeManager>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { manager.receiveLidSample(true) }
+        }, Unmanaged.passUnretained(self).toOpaque(), &lidNotification)
+        guard status == KERN_SUCCESS else { IONotificationPortDestroy(port); return }
+        lidPort = port
+        IONotificationPortSetDispatchQueue(port, .main)
+    }
+
     private func setupMonitors() {
+        observeLid()
+        activationObserver = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    if self?.authorization == .pending { await self?.refreshHelperStatus() }
+                    self?.refreshLockAlertStatus()
+                }
+            }
+        settingsObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didDeactivateApplicationNotification)
+            .sink { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                guard app?.bundleIdentifier == "com.apple.systempreferences" else { return }
+                Task { @MainActor in await self?.refreshHelperStatus() }
+            }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollHardwareState() }
+        }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isActive, self.stopOnClose, Self.readClamshellClosed() == true else { return }
+                self.setActive(false)
+            }
+        }
         let capsLockKeyCode = UInt16(kVK_CapsLock)
         globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             guard event.keyCode == capsLockKeyCode else { return }
@@ -2016,13 +2554,34 @@ final class AwakeManager: ObservableObject {
             }
         }
 
-        // 250ms hardware poll matching Capsomnia's responsive lid-open lock & secure-input checks.
-        let monitor = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        scheduleMonitor()
+    }
+
+    private func scheduleMonitor() {
+        // When Awake and Caps Lock trigger are both off and IOPS notifications are active, stop polling completely.
+        if !isActive && !isCapsLockTriggerActive && !ownsSleepSetting && powerSource != nil {
+            monitorTimer?.invalidate()
+            monitorTimer = nil
+            return
+        }
+        let interval: Double
+        if isCapsLockTriggerActive {
+            interval = 0.25
+        } else if isActive && (stopOnClose || lockOnLidOpen || closedLidEnabled || keepScreenAwakeEnabled || idleDimBuiltInEnabled) {
+            interval = 0.5
+        } else if isActive || ownsSleepSetting {
+            interval = 1.0
+        } else {
+            interval = 3.0
+        }
+        if monitorTimer?.isValid == true && monitorTimer?.timeInterval == interval { return }
+        monitorTimer?.invalidate()
+        let monitor = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.pollHardwareState()
             }
         }
-        monitor.tolerance = 0.05
+        monitor.tolerance = min(0.25, interval * 0.2)
         RunLoop.main.add(monitor, forMode: .common)
         monitorTimer = monitor
     }
@@ -2131,27 +2690,45 @@ final class AwakeManager: ObservableObject {
     }
 
     private func pollHardwareState() {
+        let uptime = ProcessInfo.processInfo.systemUptime
+        checkLease(uptime)
+        if uptime - lastPowerRead >= (powerSource == nil ? 3 : 30) {
+            lastPowerRead = uptime
+            updatePower()
+        }
+        guard isActive || isCapsLockTriggerActive else {
+            lidTracker.closed = nil
+            return
+        }
         let lidState = Self.readClamshellClosed()
-        let nowClosed = lidState ?? false
-        if nowClosed != isLidClosed {
+        if isActive {
+            let heat = ProcessInfo.processInfo.thermalState
+            if heat == .critical || (heat == .serious && (lidState ?? isLidClosed)) {
+                setActive(false)
+                helperError = L10n.t("温度过高，已关闭常醒。请保持通风。", "Awake stopped due to heat. Ensure adequate ventilation.")
+                return
+            }
+            if stopOnClose && lidState == true { setActive(false); return }
+        }
+        // A missed hardware sample does not mean the lid was opened.
+        if let nowClosed = lidState, nowClosed != isLidClosed {
             isLidClosed = nowClosed
         }
-        // Continuously evaluate closed-lid & idle built-in dimming every 250ms while active.
+        // Compute effectiveIdle once per tick when needed by dimming or idle-lock.
+        let needsIdle = isActive && ((mode == .lock) || (!keepScreenAwakeEnabled && idleDimBuiltInEnabled && !isLidClosed))
+        let sharedIdle: Double? = needsIdle ? effectiveIdle() : nil
+
+        // Evaluate dimming only while active.
         if isActive {
-            syncDisplayDimmingAndClosedLid()
+            syncDisplayDimmingAndClosedLid(sample: isLidClosed, cachedIdle: sharedIdle)
         }
 
         // Lid-open lock: trigger only on a verified closed -> open transition while unlocked.
-        if let lidState {
-            let didOpenFromClosed = (lastObservedLidClosed == true && lidState == false)
-            lastObservedLidClosed = lidState
-            if didOpenFromClosed && isActive && keepScreenAwakeEnabled && lockOnLidOpen {
-                if Self.isScreenLocked() == false {
-                    Self.lockScreenImmediately()
-                }
-            }
-        } else {
-            lastObservedLidClosed = nil
+        let opened = lidTracker.opened(on: lidState)
+        let due = isActive && mode == .lock &&
+            idleLock.due(idle: sharedIdle ?? effectiveIdle(), seconds: lockSeconds)
+        if isActive && ((opened && lockOnLidOpen) || due) {
+            requestScreenLock(checkPlayback: !(opened && lockOnLidOpen))
         }
 
         // Silent Accessibility trust refresh + tap health check
@@ -2251,11 +2828,8 @@ final class AwakeManager: ObservableObject {
         signal(SIGTERM, SIG_IGN)
         for sig in [SIGINT, SIGTERM] {
             let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            src.setEventHandler { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.cleanupSynchronouslyOnExit()
-                }
-                exit(0)
+            src.setEventHandler {
+                MainActor.assumeIsolated { NSApp.terminate(nil) }
             }
             src.resume()
             signalSources.append(src)
@@ -2263,6 +2837,19 @@ final class AwakeManager: ObservableObject {
     }
 
     private func cleanupSynchronouslyOnExit() {
+        exiting = true
+        if lidNotification != 0 { IOObjectRelease(lidNotification); lidNotification = 0 }
+        if let lidPort { IONotificationPortDestroy(lidPort); self.lidPort = nil }
+        settingsObserver = nil
+        activationObserver = nil
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
+        lockCheck?.cancel()
+        sampleTask?.cancel()
+        if let powerSource { CFRunLoopSourceInvalidate(powerSource) }
+        powerSource = nil
+        powerObserver = nil
+        sleepRevision += 1
         stopCountdownTimer()
         cancelPendingCapsLockOff()
         cancelPendingInputSourceRecovery()
@@ -2285,9 +2872,7 @@ final class AwakeManager: ObservableObject {
         }
         isIdleDimmed = false
         releaseIOPMAssertions()
-        if (helperAuthorized || systemSleepDisabled) && FileManager.default.isExecutableFile(atPath: Self.installedHelperPath) {
-            _ = AwakeCommandRunner.run("/usr/bin/sudo", ["-n", Self.installedHelperPath, "off"], timeout: 6)
-        }
+        if !sleepOverride.restore() { NSLog("Skylight could not restore sleep settings") }
     }
 
     // MARK: - Low-level System Readers
@@ -2333,6 +2918,48 @@ final class AwakeManager: ObservableObject {
             return nil
         }
         return false
+    }
+
+    private func requestScreenLock(checkPlayback: Bool) {
+        lockCheck?.cancel()
+        lockCheck = Task { [weak self] in
+            for _ in 0..<2 {
+                guard !Task.isCancelled, self?.isActive == true else { return }
+                if checkPlayback, let owner = self {
+                    var playing = false
+                    if owner.protectVideo {
+                        owner.sampleTask?.cancel(); owner.sampleTask = nil
+                        playing = await Task.detached(priority: .userInitiated) { PlaybackIdle.playing() }.value
+                    }
+                    guard !Task.isCancelled, owner.isActive, owner.mode == .lock else { return }
+                    let raw = Self.readUserIdleSeconds()
+                    let idle = owner.protectVideo ? owner.playback.elapsed(raw: raw,
+                        now: ProcessInfo.processInfo.systemUptime, threshold: Double(owner.lockSeconds),
+                        force: true) { playing } : raw
+                    guard idle.isFinite, idle >= Double(owner.lockSeconds) else {
+                        owner.idleLock = IdleLock()
+                        return
+                    }
+                }
+                self?.releaseActivityPulse()
+                if let locked = Self.isScreenLocked() {
+                    if locked { self?.lockUnconfirmed = false; return }
+                    Self.lockScreenImmediately()
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard !Task.isCancelled, self?.isActive == true else { return }
+                if Self.isScreenLocked() == true { self?.lockUnconfirmed = false; return }
+                if Self.readUserIdleSeconds() < 1 { break }
+            }
+            guard !Task.isCancelled else { return }
+            self?.lockUnconfirmed = true
+            let content = UNMutableNotificationContent()
+            content.sound = .default
+            content.title = L10n.t("未能确认锁屏", "Lock not confirmed")
+            content.body = L10n.t("请按 ⌃⌘Q 手动锁屏。", "Press ⌃⌘Q to lock manually.")
+            do { try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "awake-lock", content: content, trigger: nil)) }
+            catch { self?.lockAlertsUnavailable = true }
+        }
     }
 
     private static func lockScreenImmediately() {

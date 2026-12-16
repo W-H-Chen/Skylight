@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="Resources/AppIcon-warm.png" alt="Skylight App Icon" width="96" height="96" />
+<img src="Resources/AppIcon-night.png" alt="Skylight App Icon" width="96" height="96" />
 
 # Skylight
 
@@ -11,7 +11,7 @@
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Release](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![Changelog](https://img.shields.io/badge/Changelog-v2.6-green)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v3.4.1-green)](CHANGELOG.md)
 
 </div>
 
@@ -87,7 +87,7 @@ Hover over your MacBook's notch to smoothly reveal live indoor air quality readi
   - Switch between **Auto** (prefers active online source) or pin to a specific LAN/MQTT source.
 - **Native macOS Experience & Customization**
   - Native macOS 26+ Liquid Glass controls (capsule segmented pickers, glass menus, progressive blur scroll edges).
-  - Standalone window **Theme** switcher (`System` / `Light` / `Dark`), **Menu Bar Icon** & **Dock Icon** toggles, selectable **App Icons** (Warm / Aurora), and native **Launch at Login** (`SMAppService`).
+  - Standalone window **Theme** switcher (`System` / `Light` / `Dark`), **Menu Bar Icon** & **Dock Icon** toggles, selectable **App Icons** (Night / Pearl / Breeze / Sunrise), and native **Launch at Login** (`SMAppService`).
   - **Live Bilingual UI**: Switch between `中文` and `English` on the fly without restarting.
 
 ---
@@ -143,10 +143,18 @@ git clone https://github.com/W-H-Chen/daikin-air-notch.git
 cd daikin-air-notch
 chmod +x build.sh
 ./build.sh
-open "build/Skylight.app"
+open "build/Skylight-v3.4.1.app"
 ```
 
+The default ad-hoc build supports regular Awake and stopping on lid close. For local helper testing set both `SKYLIGHT_LOCAL_DEVELOPMENT=1` and `SKYLIGHT_SIGN_ID="Apple Development:"`. Use the same mode for package verification. For distribution, unset development mode, sign with Developer ID Application and notarize separately. Quit older copies and confirm sleep is restored. Move the signed app to a stable Applications location before requesting admin approval in System Settings. Revoking unregisters the service. Its binary stays inside the app bundle with no separate installed copy.
+
+A per-power video option pauses app dimming and idle lock during recognized video display requests. Enabled by default. Background playback may defer locking. Some players are not detected.
+
 ## Privacy & Local Storage
+
+- **Lid helper** Apple Development and Developer ID builds use a macOS background service. Approval persists without daily renewal and can be revoked. Ad-hoc builds retain regular Awake but cannot enable the lid helper. Updating removes the legacy helper and rule first and may require a separate admin confirmation. Cleanup failure blocks activation. Both endpoints verify signatures and only Skylight in the console session can acquire control.
+- Preselect Stop Awake on Lid Close. This one-time choice follows power changes and suspends other timers and closed-lid protection without overwriting either profile. Cancel, stop or close the lid to restore the presets.
+- **Local checks** run with `./test.sh` using simulated power settings, a mock collector and a temporary database. After building, run `./verify-build.sh` to check the extracted archive, version, architectures, signatures and helper digest.
 
 - **Local SQLite Databases**: Air readings are stored at `~/Library/Application Support/Skylight/history.sqlite` and network traffic at `~/Library/Application Support/Skylight/traffic.sqlite` — 100% local computation with zero telemetry.
 - **MQTT Credentials**: IoTCloud MQTT passwords are kept strictly in runtime session memory and are **never written to disk**.
@@ -170,8 +178,9 @@ Skylight integrates with the firmware, community MQTT service, and IoTCloud plat
 Starting with **v2**, Skylight expands into an all-in-one macOS Liquid Glass utility with three independent modules — **Air**, **Awake**, and **Traffic** — each controlled by its own unified hero on/off card (turning off Air halts polling; turning off Traffic stops the background collector for zero overhead):
 
 - **New Awake (Keep-Awake) Module**:
-  - **Closed-Lid Awake** via a tightly scoped helper (`skylight-pmset`), **Keep Screen Awake & Unlocked**, and **Dim Built-In Display When Idle** (`0%–100%` target brightness + custom delay; smoothly dims only the MacBook built-in screen while external displays stay bright).
-  - **Auto-Off Timers** (`15m`–`8h` / custom with closed-lid sleep), **Lock Screen When Lid Opens**, **Caps Lock / Custom Global Shortcuts** (with password-field Secure Input & CJK input-source protection), **zero-subprocess Hotspot Keep-Alive**, menu bar LED dot, and a non-activating Notch top-left Awake toggle.
+  - **Closed-Lid Awake** via the signed `SkylightLid` service, **Keep Screen Awake & Unlocked**, and **Dim Built-In Display When Idle** (`0%–100%` target brightness + custom delay for the internal display). Keeping the screen on pauses idle dimming and the app lock timer.
+  - Lock uses idle seconds, minutes or hours up to 24 hours. Non-system modes request temporary idle lock deferral while Awake is active. Keep On also pauses dimming. Stopping releases requests without changing lock preferences. Manual locks and enforced policies take priority.
+  - **Auto-Off Timers** (`15m`–`8h` / custom or next lid close, leaving sleep decisions to macOS), **Lock Screen When Lid Opens**, **Caps Lock / Custom Global Shortcuts** (with password-field Secure Input & CJK input-source protection), **zero-subprocess Hotspot Keep-Alive**, compact Awake icon, and a non-activating Notch top-left Awake toggle.
 - **New Network Traffic Module (Zero-Privilege, No SIP Changes)**:
   - **Overview**: Monthly total, quota remaining & projected month-end total, 7-day trend curve, and Top Apps grid with drill-down.
   - **Analysis**: **Apps** & **Sites & Services** views across **10m – Month**, **Curve** vs. **7×24 Hourly Heatmap**, per-network filter, remote host expansion, and **CSV / JSON export**.

@@ -31,6 +31,7 @@ struct AreaGradientTrendChart: View {
     let metricIndex: Int
     let range: HistoryRange
     let accent: Color
+    var pulsePoint = false
     var compact = false
     var interactive = true
     @StateObject private var hoverState = ChartHoverState()
@@ -56,9 +57,12 @@ struct AreaGradientTrendChart: View {
         if let duration = range.duration {
             return now.addingTimeInterval(-duration)...now
         }
-        if let first = points.first?.id, let last = points.last?.id, first < last {
-            let pad = max(300, last.timeIntervalSince(first) * 0.03)
-            return first...last.addingTimeInterval(pad)
+        if let first = points.first?.id, let last = points.last?.id {
+            if first < last {
+                let pad = max(300, last.timeIntervalSince(first) * 0.03)
+                return first...last.addingTimeInterval(pad)
+            }
+            return first.addingTimeInterval(-1800)...first.addingTimeInterval(1800)
         }
         return now.addingTimeInterval(-86_400)...now
     }
@@ -143,6 +147,7 @@ struct AreaGradientTrendChart: View {
                             Circle()
                                 .fill(accent.opacity(0.24))
                                 .frame(width: compact ? 13 : 16, height: compact ? 13 : 16)
+                                .overlay { if pulsePoint { AdvisoryPulse(tint: accent) } }
                             Circle()
                                 .fill(Color(nsColor: .windowBackgroundColor))
                                 .frame(width: compact ? 7.5 : 9.5, height: compact ? 7.5 : 9.5)
@@ -199,20 +204,50 @@ struct AreaGradientTrendChart: View {
                             case .active(let location):
                                 let x = location.x - geometry[proxy.plotAreaFrame].minX
                                 guard let time: Date = proxy.value(atX: x) else { return }
-                                hoverState.focus = points.min {
-                                    abs($0.id.timeIntervalSince(time)) < abs($1.id.timeIntervalSince(time))
+                                let nearest = nearestPoint(to: time)
+                                if hoverState.focus?.id != nearest?.id {
+                                    hoverState.focus = nearest
                                 }
                             case .ended:
-                                hoverState.focus = nil
+                                if hoverState.focus != nil {
+                                    hoverState.focus = nil
+                                }
                             }
                         }
                 }
             }
         }
+        .onChange(of: metricIndex) { _ in hoverState.focus = nil }
+        .onChange(of: range) { _ in hoverState.focus = nil }
+    }
+
+    private func nearestPoint(to time: Date) -> HistoryPoint? {
+        guard !points.isEmpty else { return nil }
+        var low = 0
+        var high = points.count - 1
+        while low < high {
+            let mid = (low + high) / 2
+            if points[mid].id < time {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        if low == 0 { return points[0] }
+        let prev = points[low - 1]
+        let curr = points[low]
+        return abs(prev.id.timeIntervalSince(time)) <= abs(curr.id.timeIntervalSince(time)) ? prev : curr
     }
 }
 
 private final class SideChartPanel: NSPanel {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, event.locationInWindow.y > frame.height - 46 {
+            performDrag(with: event)
+            return
+        }
+        super.sendEvent(event)
+    }
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
@@ -234,7 +269,7 @@ final class HoverChartController: ObservableObject {
     private var cardHoverMetric: Int?
     private var insidePanel = false
     private var dismissTask: Task<Void, Never>?
-    private var anchorMonitorTask: Task<Void, Never>?
+    private var anchorObservers: [NSObjectProtocol] = []
 
     func cardHovered(metric: Int, in window: NSWindow?, meter: Meter) {
         guard let window, window.isVisible, !meter.selection.isEmpty else { return }
@@ -242,10 +277,12 @@ final class HoverChartController: ObservableObject {
         dismissTask = nil
         cardHoverMetric = metric
         activeMetric = metric
-        anchorWindow = window
+        if anchorWindow !== window {
+            anchorWindow = window
+            observeAnchorWindow(window)
+        }
         model.metricIndex = metric
         showOrReposition(relativeTo: window, meter: meter)
-        startAnchorVisibilityWatch()
     }
 
     func cardExited(metric: Int) {
@@ -268,12 +305,13 @@ final class HoverChartController: ObservableObject {
     func hideImmediately() {
         dismissTask?.cancel()
         dismissTask = nil
-        anchorMonitorTask?.cancel()
-        anchorMonitorTask = nil
+        removeAnchorObservers()
+        anchorWindow = nil
         cardHoverMetric = nil
         insidePanel = false
         activeMetric = nil
         panel?.orderOut(nil)
+        panel?.contentView = nil
     }
 
     private func scheduleDismissIfNeeded() {
@@ -281,21 +319,38 @@ final class HoverChartController: ObservableObject {
         dismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(210))
             guard !Task.isCancelled, let self else { return }
+            if NSEvent.pressedMouseButtons & 1 != 0 {
+                self.scheduleDismissIfNeeded()
+                return
+            }
             if self.cardHoverMetric == nil && !self.insidePanel {
                 self.hideImmediately()
             }
         }
     }
 
-    private func startAnchorVisibilityWatch() {
-        guard anchorMonitorTask == nil else { return }
-        anchorMonitorTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(120))
-                guard let self else { return }
-                if self.anchorWindow?.isVisible != true {
-                    self.hideImmediately()
-                    return
+    private func removeAnchorObservers() {
+        for obs in anchorObservers {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        anchorObservers.removeAll()
+    }
+
+    private func observeAnchorWindow(_ window: NSWindow) {
+        removeAnchorObservers()
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.willCloseNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didResignKeyNotification
+        ]
+        anchorObservers = names.map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if self.anchorWindow?.isVisible != true {
+                        self.hideImmediately()
+                    }
                 }
             }
         }
@@ -328,17 +383,24 @@ final class HoverChartController: ObservableObject {
                 backing: .buffered,
                 defer: false
             )
+            newPanel.isMovable = true
+            newPanel.isMovableByWindowBackground = true
             newPanel.isOpaque = false
             newPanel.backgroundColor = .clear
             newPanel.hasShadow = true
             newPanel.hidesOnDeactivate = false
             newPanel.level = anchor.level
             newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            newPanel.contentView = NSHostingView(
-                rootView: HoverMetricSideView(meter: meter, model: model, controller: self)
-            )
             panel = newPanel
         }
+        if panel?.contentView == nil {
+            panel?.contentView = NSHostingView(
+                rootView: HoverMetricSideView(meter: meter, model: model) { [weak self] hovering in
+                    self?.panelHoverChanged(hovering)
+                }
+            )
+        }
+        panel?.appearance = meter.menuTheme.nsAppearance
         panel?.level = anchor.level
         panel?.setFrame(targetFrame, display: true)
         panel?.orderFrontRegardless()
@@ -348,7 +410,7 @@ final class HoverChartController: ObservableObject {
 private struct HoverMetricSideView: View {
     @ObservedObject var meter: Meter
     @ObservedObject var model: HoverChartModel
-    let controller: HoverChartController
+    let onHoverChanged: (Bool) -> Void
 
     private var index: Int { model.metricIndex }
     private var display: DeviceDisplay { meter.displayed }
@@ -378,8 +440,10 @@ private struct HoverMetricSideView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 15, weight: .semibold))
+                    HStack(spacing: 6) {
+                        Text(title).font(.system(size: 15, weight: .semibold))
+                        MetricBadge(display: display, index: index, enabled: meter.airEnabled)
+                    }
                     if !display.name.isEmpty {
                         Text(display.name)
                             .font(.system(size: 11))
@@ -393,6 +457,7 @@ private struct HoverMetricSideView: View {
                     .monospacedDigit()
                     .foregroundStyle(display.stale ? .secondary : .primary)
             }
+            .overlay(WindowGrip())
 
             HistoryRangeSwitcher(selection: $model.range, compact: true)
 
@@ -411,6 +476,7 @@ private struct HoverMetricSideView: View {
                     metricIndex: index,
                     range: model.range,
                     accent: accentColor,
+                    pulsePoint: meter.airEnabled && currentGrade(display, index)?.tone.pointPulse == true,
                     compact: false,
                     interactive: true
                 )
@@ -432,8 +498,10 @@ private struct HoverMetricSideView: View {
         .padding(16)
         .frame(width: 356, height: 342)
         .glassCardSurface(cornerRadius: 18)
+        .overlay { WindowEdges(top: 18, bottom: 18) }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onHover { hovering in
-            controller.panelHoverChanged(hovering)
+            onHoverChanged(hovering)
         }
     }
 

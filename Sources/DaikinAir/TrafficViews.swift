@@ -120,15 +120,12 @@ private struct TrafficPillSegment<T: Hashable & Identifiable>: View {
 private final class TrafficUIState: ObservableObject {
     @Published var searchQuery: String = ""
     @Published var expandedDomains: Set<String> = []
-    @Published var showAlertsPopover: Bool = false
-    @Published var showQuotaSheet: Bool = false
     @Published var draftRuleApp: TrafficAppUsage? = nil
     @Published var draftRulePeriod: TrafficQuotaPeriod = .daily
     @Published var draftRuleLimitText: String = "2.0"
     @Published var hoveredHeatmapCell: TrafficHeatmapCell? = nil
     @Published var renamingNetworkID: String? = nil
     @Published var renameNetworkDraft: String = ""
-    @Published var showClearConfirm: Bool = false
 }
 
 // MARK: - Main Entry Point
@@ -154,15 +151,19 @@ struct TrafficDashboardView: View {
         .onAppear {
             traffic.refreshAllSnapshots()
         }
-        .sheet(isPresented: $ui.showQuotaSheet) {
-            if let app = ui.draftRuleApp {
+    }
+
+    private func presentQuota() {
+        guard let app = ui.draftRuleApp else { return }
+        AuxiliaryWindows.shared.present(.quota, title: app.appName) {
+            Group {
                 PerAppQuotaSheet(
                     app: app,
                     period: $ui.draftRulePeriod,
                     limitText: $ui.draftRuleLimitText,
-                    onCancel: { ui.showQuotaSheet = false },
+                    onCancel: { AuxiliaryWindows.shared.close(.quota) },
                     onSave: {
-                        let gb = max(0.05, Double(ui.draftRuleLimitText) ?? 2.0)
+                        guard let gb = Double(ui.draftRuleLimitText), gb >= 0.05, TrafficFormatter.quotaBytes(gb) > 0 else { return }
                         let rule = TrafficRule(
                             appID: app.appID,
                             appName: app.appName,
@@ -172,7 +173,7 @@ struct TrafficDashboardView: View {
                             limitGB: gb
                         )
                         _ = traffic.addRule(rule)
-                        ui.showQuotaSheet = false
+                        AuxiliaryWindows.shared.close(.quota)
                     }
                 )
             }
@@ -534,7 +535,9 @@ struct TrafficDashboardView: View {
             // Alerts bell button
             Button {
                 traffic.unreadAlertCount = 0
-                ui.showAlertsPopover.toggle()
+                AuxiliaryWindows.shared.present(.alerts, title: L10n.t("流量告警记录", "Traffic Alerts")) {
+                    TrafficAlertList(traffic: traffic)
+                }
             } label: {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: "bell")
@@ -551,10 +554,6 @@ struct TrafficDashboardView: View {
             }
             .buttonStyle(.plain)
             .help(L10n.t("告警记录", "Alerts"))
-            .popover(isPresented: $ui.showAlertsPopover, arrowEdge: .bottom) {
-                alertsPopoverContent
-            }
-
             // Refresh button
             Button {
                 traffic.refreshAllSnapshots()
@@ -567,54 +566,6 @@ struct TrafficDashboardView: View {
             .buttonStyle(.plain)
             .help(L10n.t("立即刷新并落盘", "Refresh & Flush"))
         }
-    }
-
-    private var alertsPopoverContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(L10n.t("流量告警记录", "Traffic Alerts"))
-                    .font(.system(size: 13.5, weight: .semibold))
-                Spacer()
-                Text("\(traffic.alerts.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Divider().opacity(0.4)
-            if traffic.alerts.isEmpty {
-                Text(L10n.t("暂无告警记录", "No alerts yet"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(traffic.alerts) { alert in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack {
-                                    Image(systemName: alert.kind == "abnormal_upload" ? "arrow.up.circle.fill" : "exclamationmark.triangle.fill")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(alert.kind == "quota_exceeded" ? TrafficPalette.alertRed : TrafficPalette.warnAmber)
-                                    Text(alert.title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Spacer()
-                                    Text(alert.timestamp, style: .time)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(alert.detail)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(8)
-                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        }
-                    }
-                }
-                .frame(maxHeight: 260)
-            }
-        }
-        .padding(14)
-        .frame(width: 320)
     }
 
     // MARK: - Sub-Tab 1: Overview (总览)
@@ -657,7 +608,7 @@ struct TrafficDashboardView: View {
                 }
 
                 if traffic.quota.monthlyEnabled && traffic.quota.monthlyLimitGB > 0 {
-                    let limitBytes = Int64(traffic.quota.monthlyLimitGB * 1_000_000_000.0)
+                    let limitBytes = TrafficFormatter.quotaBytes(traffic.quota.monthlyLimitGB)
                     let remaining = max(0, limitBytes - traffic.monthSummary.totalBytes)
                     let pct = min(1.0, Double(traffic.monthSummary.totalBytes) / max(1.0, Double(limitBytes)))
                     VStack(alignment: .leading, spacing: 5) {
@@ -1034,7 +985,7 @@ struct TrafficDashboardView: View {
 
                     Divider().opacity(0.4)
 
-                    VStack(spacing: 4) {
+                    LazyVStack(spacing: 4) {
                         ForEach(filtered) { app in
                             Button {
                                 traffic.selectedAnalysisAppID = app.appID
@@ -1094,9 +1045,17 @@ struct TrafficDashboardView: View {
     }
 
     private func appDetailAnalysisSection(appID: String) -> some View {
+        let meta = traffic.topMonthApps.first(where: { $0.appID == appID })
+            ?? traffic.recent7DayApps.first(where: { $0.appID == appID })
         let app = traffic.analysisApps.first(where: { $0.appID == appID })
-            ?? traffic.topMonthApps.first(where: { $0.appID == appID })
-            ?? TrafficAppUsage(appID: appID, appName: traffic.activeAppName(for: appID), bundlePath: "", rxBytes: 0, txBytes: 0, lanRxBytes: 0, lanTxBytes: 0, isProxy: false, share: 0)
+            ?? TrafficAppUsage(
+                appID: appID,
+                appName: meta?.appName ?? traffic.activeAppName(for: appID),
+                bundlePath: meta?.bundlePath ?? "",
+                rxBytes: 0, txBytes: 0, lanRxBytes: 0, lanTxBytes: 0,
+                isProxy: meta?.isProxy ?? false,
+                share: 0
+            )
 
         return VStack(alignment: .leading, spacing: 12) {
             // Breadcrumb & App Header
@@ -1124,7 +1083,7 @@ struct TrafficDashboardView: View {
                     ui.draftRuleApp = app
                     ui.draftRulePeriod = .daily
                     ui.draftRuleLimitText = "2.0"
-                    ui.showQuotaSheet = true
+                    presentQuota()
                 } label: {
                     Label(L10n.t("设配额", "Set Quota"), systemImage: "gauge.with.dots.needle.33percent")
                         .font(.system(size: 11.5, weight: .medium))
@@ -1793,7 +1752,7 @@ struct TrafficDashboardView: View {
                                             ui.draftRuleApp = app
                                             ui.draftRulePeriod = .daily
                                             ui.draftRuleLimitText = "2.0"
-                                            ui.showQuotaSheet = true
+                                            presentQuota()
                                         } label: {
                                             Label(L10n.t("设配额提醒…", "Set Quota Alert…"), systemImage: "gauge.with.dots.needle.33percent")
                                         }
@@ -1852,7 +1811,7 @@ struct TrafficDashboardView: View {
                     VStack(spacing: 8) {
                         ForEach(traffic.rules) { rule in
                             let used = traffic.usageBytes(for: rule)
-                            let limitBytes = max(1, Int64(rule.limitGB * 1_000_000_000.0))
+                            let limitBytes = max(1, TrafficFormatter.quotaBytes(rule.limitGB))
                             let pct = min(1.0, Double(used) / Double(limitBytes))
                             HStack(spacing: 10) {
                                 TrafficAppIconView(bundlePath: rule.bundlePath, appID: rule.appID, size: 26)
@@ -2088,21 +2047,27 @@ struct TrafficDashboardView: View {
                         .foregroundStyle(.secondary)
                     Spacer()
                     Button(role: .destructive) {
-                        ui.showClearConfirm = true
+                        AuxiliaryWindows.shared.present(.clear, title: L10n.t("清空所有流量历史？", "Clear all traffic history?")) {
+                            VStack(alignment: .leading, spacing: 18) {
+                                Text(L10n.t("将删除本地流量记录与告警，已设置的配额规则会保留。此操作无法撤销。", "Delete local traffic records and alerts. Quota rules will be kept. This cannot be undone."))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack {
+                                    Spacer()
+                                    Button(L10n.t("取消", "Cancel")) { AuxiliaryWindows.shared.close(.clear) }
+                                        .keyboardShortcut(.cancelAction)
+                                    Button(L10n.t("确认清空", "Clear"), role: .destructive) {
+                                        traffic.clearAllHistory()
+                                        AuxiliaryWindows.shared.close(.clear)
+                                    }
+                                }
+                            }.padding(20).frame(width: 340)
+                        }
                     } label: {
                         Text(L10n.t("清空历史记录", "Clear History"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(TrafficPalette.alertRed)
                     }
                     .buttonStyle(.plain)
-                    .alert(L10n.t("清空所有流量历史？", "Clear all traffic history?"), isPresented: $ui.showClearConfirm) {
-                        Button(L10n.t("取消", "Cancel"), role: .cancel) {}
-                        Button(L10n.t("确认清空", "Clear"), role: .destructive) {
-                            traffic.clearAllHistory()
-                        }
-                    } message: {
-                        Text(L10n.t("此操作将清空本地 SQLite 流量统计与告警记录，不影响已设置的配额规则。", "This deletes local traffic records and alert history while keeping your quota settings."))
-                    }
                 }
             }
             .padding(16)
@@ -2138,6 +2103,10 @@ private struct PerAppQuotaSheet: View {
     let app: TrafficAppUsage
     @Binding var period: TrafficQuotaPeriod
     @Binding var limitText: String
+    private var validLimit: Bool {
+        guard let gb = Double(limitText) else { return false }
+        return gb >= 0.05 && TrafficFormatter.quotaBytes(gb) > 0
+    }
     let onCancel: () -> Void
     let onSave: () -> Void
 
@@ -2181,11 +2150,17 @@ private struct PerAppQuotaSheet: View {
                     .foregroundStyle(.secondary)
             }
 
+            if !validLimit {
+                Text(L10n.t("请输入至少 0.05 GB 且可换算为字节的有效数值。", "Enter a valid limit of at least 0.05 GB within the byte range."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Spacer()
                 Button(L10n.t("取消", "Cancel"), action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 Button(L10n.t("保存规则", "Save Rule"), action: onSave)
+                    .disabled(!validLimit)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
@@ -2194,4 +2169,56 @@ private struct PerAppQuotaSheet: View {
         .padding(20)
         .frame(width: 360)
     }
+}
+
+private struct TrafficAlertList: View {
+    @ObservedObject var traffic: TrafficManager
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(L10n.t("流量告警记录", "Traffic Alerts"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                Spacer()
+                Text("\(traffic.alerts.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Divider().opacity(0.4)
+            if traffic.alerts.isEmpty {
+                Text(L10n.t("暂无告警记录", "No alerts yet"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(traffic.alerts) { alert in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Image(systemName: alert.kind == "abnormal_upload" ? "arrow.up.circle.fill" : "exclamationmark.triangle.fill")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(alert.kind == "quota_exceeded" ? TrafficPalette.alertRed : TrafficPalette.warnAmber)
+                                    Text(alert.title)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Spacer()
+                                    Text(alert.timestamp, style: .time)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(alert.detail)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(8)
+                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+        }
+        .padding(14)
+        .frame(width: 320)
+    }
+
 }

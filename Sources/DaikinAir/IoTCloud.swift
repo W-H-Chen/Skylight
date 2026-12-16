@@ -253,7 +253,17 @@ func cloudDevices(_ account: CloudAccount, password: String) async throws -> [St
     let url = account.node.websocketURL
     let socket = URLSession.shared.webSocketTask(with: url, protocols: ["mqtt"])
     socket.maximumMessageSize = 1_048_576
-    socket.resume()
+    return try await withTaskCancellationHandler {
+        try Task.checkCancellation()
+        socket.resume()
+        return try await discoverCloudDevices(account, password: password, socket: socket)
+    } onCancel: {
+        socket.cancel(with: .goingAway, reason: nil)
+    }
+}
+
+private func discoverCloudDevices(_ account: CloudAccount, password: String,
+                                  socket: URLSessionWebSocketTask) async throws -> [String: CloudDevice] {
     let expires = ContinuousClock.now + .seconds(8)
     let deadline = Task {
         try await Task.sleep(for: .seconds(8))

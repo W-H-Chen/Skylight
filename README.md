@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="Resources/AppIcon-warm.png" alt="Skylight 应用图标" width="96" height="96" />
+<img src="Resources/AppIcon-night.png" alt="Skylight 应用图标" width="96" height="96" />
 
 # Skylight
 
@@ -11,7 +11,7 @@
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![架构](https://img.shields.io/badge/架构-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![版本](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![更新日志](https://img.shields.io/badge/更新日志-v2.6-green)](CHANGELOG.md)
+[![更新日志](https://img.shields.io/badge/更新日志-v3.4.1-green)](CHANGELOG.md)
 
 </div>
 
@@ -87,7 +87,7 @@
   - 支持 **自动优选在线数据源**，也可手动指定单个局域网或云端数据源。
 - **原生 macOS 细节与个性化定制**
   - 全面适配 macOS 26+ 原生液态玻璃控件（胶囊分段选择器、液态玻璃菜单、渐进模糊滚动边缘）。
-  - 支持独立窗口 **主题切换**（`跟随系统` / `浅色` / `深色`）、**菜单栏图标** 与 **程序坞（Dock）图标** 开关、双款 **应用图标** 切换、以及原生 **开机自启**（`SMAppService`）。
+  - 支持独立窗口 **主题切换**（`跟随系统` / `浅色` / `深色`）、**菜单栏图标** 与 **程序坞（Dock）图标** 开关、四款 **应用图标** 切换、以及原生 **开机自启**（`SMAppService`）。
   - **实时中英文切换**：设置中一键切换 `中文` / `English`，全应用界面即时生效，无需重启。
 
 ---
@@ -143,10 +143,18 @@ git clone https://github.com/W-H-Chen/daikin-air-notch.git
 cd daikin-air-notch
 chmod +x build.sh
 ./build.sh
-open "build/Skylight.app"
+open "build/Skylight-v3.4.1.app"
 ```
 
+默认构建为临时签名，支持普通常醒与合盖关闭。启用特权助手需要有效签名。仅在本机开发时同时设置 `SKYLIGHT_LOCAL_DEVELOPMENT=1` 与 `SKYLIGHT_SIGN_ID="Apple Development:"`，验证时保留同一构建模式。面向分发时取消开发模式，指定 Developer ID Application 并单独完成公证。将签名应用放到稳定的「应用程序」目录后再申请授权。请先退出旧版并确认已恢复睡眠。系统设置中的后台项目需管理员批准。移除授权会注销服务，内嵌助手随应用保留，不会另装常驻可执行文件。
+
+常醒新增「观看视频时暂停空闲计时」，电源、电池可分别设置。默认开启。识别到播放器的防熄屏请求时暂停应用调暗和定时锁屏，请求结束后重新计时。后台播放也可能延后锁屏，部分播放器无法识别。
+
 ## 隐私与本地数据
+
+- **合盖助手**开发签名版与正式签名版改用 macOS 后台服务。管理员批准后无需按日续期，授权可移除。临时签名版不能启用合盖助手，普通常醒仍可用。 更新授权会先清理旧助手和旧规则，可能单独要求管理员确认。清理失败时不会启用新服务。双方校验签名，仅当前控制台用户的 Skylight 可申请合盖控制。
+- 可提前选择「合盖关闭常醒，恢复系统默认睡眠」。本次选择跨供电切换，暂停其他定时和合盖防睡眠，保留电池与电源偏好。取消、手动结束或合盖后恢复原配置。
+- **本地验证**可运行 `./test.sh`，它使用模拟电源状态、模拟采集器和临时数据库。构建后运行 `./verify-build.sh`，检查解压后的版本、双架构、签名和助手摘要。
 
 - **历史数据库**：空气数据保存在 `~/Library/Application Support/Skylight/history.sqlite`，网络流量数据保存在 `~/Library/Application Support/Skylight/traffic.sqlite`，全部数据均在本机计算，不包含任何第三方统计或追踪代码。
 - **账号安全**：IoTCloud MQTT 密码仅保存在本次运行的内存中，**不会写入本地磁盘**。
@@ -170,8 +178,9 @@ open "build/Skylight.app"
 从 **v2** 大版本开始，Skylight 升级为集 **「空气」·「常醒」·「流量」** 三大原生模块于一体的 macOS 状态栏与灵动刘海工具，且三大模块各自配备独立的液态玻璃主开关卡片（关闭即彻底停止对应后台轮询或采集，零额外开销）：
 
 - **全新「常醒」防休眠模块**：
-  - 支持 **合盖不休眠**（受限助手 `skylight-pmset` 免密切换）、**保持不熄屏、不锁屏**、以及 **空闲时调暗内建屏背光**（`0%～100%` 亮度调节与自定义空闲时间，仅对 MacBook 内建屏平滑渐暗，外接显示器始终常亮）。
-  - 支持 **定时关闭**（`15m` ～ `8h` / 自定义，合盖到点主动休眠）、**开盖自动锁屏**、**Caps Lock / 自定义全局快捷键**（内置密码框防全大写与中英文输入法防误关保护）、**零子进程手机热点保活**，以及菜单栏常醒绿 / 灰 LED 状态灯与灵动刘海左上角免焦点快捷开关。
+  - 支持 **合盖不休眠**（签名版的 `SkylightLid` 服务）、**保持不熄屏、不锁屏**、以及 **空闲时调暗内建屏背光**（`0%～100%` 亮度调节与自定义空闲时间，仅调整 MacBook 内建屏）。保持亮屏时暂停空闲调暗和应用定时锁屏。
+  - 锁屏模式按实际空闲时间请求锁定，可选择秒、分、时，最长 24 小时。非默认模式在常醒期间尝试暂缓普通自动锁屏，保持亮屏模式还暂停空闲调暗。退出常醒后释放临时请求，不修改系统锁定偏好。手动锁屏及强制策略仍优先，系统可能提前锁定。
+  - 支持 **定时关闭**（`15m` ～ `8h` / 自定义或本次合盖关闭。到点释放 Skylight 的请求，由系统决定是否休眠）、**开盖自动锁屏**、**Caps Lock / 自定义全局快捷键**（内置密码框防全大写与中英文输入法防误关保护）、**零子进程手机热点保活**，以及菜单栏红 / 绿常醒图标与灵动刘海左上角免焦点快捷开关。
 - **全新「流量」网络监控模块（零权限免关 SIP 开箱即用）**：
   - **总览**：本月总流量、月度配额剩余进度与月底预测、近 7 天日均与趋势曲线、本月 Top 应用排行与点击下钻。
   - **分析**：支持 `应用` / `网站与服务` 双维度切换、`10 分钟` ～ `本月` 任意时段、`曲线` / `7×24 热力图`、按网络筛选（Wi-Fi / 有线 / 个人热点）、单应用详情与远端主机展开、以及 **CSV / JSON 一键导出**。

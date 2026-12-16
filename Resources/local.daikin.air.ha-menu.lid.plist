@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>local.daikin.air.ha-menu.lid</string>
+<key>BundleProgram</key><string>Contents/MacOS/SkylightLid</string>
+<key>MachServices</key><dict><key>local.daikin.air.ha-menu.lid</key><true/></dict>
+<key>AssociatedBundleIdentifiers</key><array><string>local.daikin.air.ha-menu</string></array>
+</dict></plist>
