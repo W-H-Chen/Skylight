@@ -5,6 +5,18 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 
 ---
 
+## [v3.4.2] - 2026-12-16
+
+- 无签名 / 临时签名（Ad-hoc）版本全面恢复「合盖不休眠」支持，无需付费 Apple 开发者账号即可开箱即用。
+- 临时签名版采用加固的独立受限助手（安装至 `/Library/PrivilegedHelperTools/local.daikin.air.ha-menu.pmset`，仅接受 4 个固定动作、无 Shell 执行），配合单用户最小权限 `sudoers` 规则（`visudo -cf` 校验并原子落盘），每次调用均校验 root 属主、防符号链接及 SHA-256 摘要，并自动清理旧版 `/usr/local/libexec/skylight-pmset`。
+- 新增独立管道守护模式（`SkylightLid --guard`），在无签名版本下同样提供主程序异常退出 / `SIGKILL` 立即恢复、120 秒心跳超时恢复及高温自动保护；正式签名版仍自动使用 macOS 原生 `SMAppService` 后台服务。
+
+- Restored full Closed-Lid Awake support on unsigned / Ad-hoc builds — no paid Apple Developer account required.
+- Unsigned builds install a hardened restricted helper at `/Library/PrivilegedHelperTools/local.daikin.air.ha-menu.pmset` (accepting only 4 fixed actions via direct `execve`, no shell) with a single-user `sudoers` rule verified by `visudo -cf`, verifying root ownership, no symlinks, and exact SHA-256 on every call while migrating away from legacy `/usr/local/libexec/skylight-pmset`.
+- Added an independent pipe guard mode (`SkylightLid --guard`) so unsigned builds retain immediate rollback on unexpected exit/`SIGKILL`, 120s heartbeat timeout rollback, and thermal protection; Apple-signed builds continue using `SMAppService`.
+
+---
+
 ## [v3.4.1] - 2026-12-16
 
 - 安全与签名加固：切换应用图标仅更新运行态图标，不再写入 `.app` 包破坏 Hardened Runtime 签名；移除硬编码默认 MQTT 用户名并在离开连接设置时清空密码草稿；局域网地址校验限定私网与本地主机名并规范化大小写和默认端口；数据库启用防符号链接打开及 `0700/0600` 权限加固；导出 CSV 防公式注入；旧助手清理兼容 Homebrew `/usr/local` 权限并修复 `0750 /etc/sudoers.d` 误判。

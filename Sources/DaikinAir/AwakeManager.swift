@@ -2267,12 +2267,16 @@ final class AwakeManager: ObservableObject {
             let token = self.authorizationRevision
             let revision = self.sleepRevision
             let result = await Task.detached(priority: .utility) {
+                let signed = LidAuthorization.identity != nil
                 let legacy = LidAuthorization.legacyExists
                 let status = LidAuthorization.service.status
-                let state = LidAuthorization.resolve(legacy: legacy, signed: LidAuthorization.identity != nil, status: status)
+                let helperReady = signed ? false : LidAuthorization.restrictedHelperReady
+                let state = LidAuthorization.resolve(legacy: legacy, signed: signed, status: status, helperReady: helperReady)
+                let installed = signed
+                    ? (legacy || status == .enabled || status == .requiresApproval)
+                    : (helperReady || legacy || LidAuthorization.restrictedHelperInstalledAny)
                 let pm = AwakeCommandRunner.run("/usr/bin/pmset", ["-g"], timeout: 5)
-                return (state, legacy || status == .enabled || status == .requiresApproval,
-                        pm.status == 0 ? LidService.disabled(pm.stdout) : nil)
+                return (state, installed, pm.status == 0 ? LidService.disabled(pm.stdout) : nil)
             }.value
             guard !self.exiting, token == self.authorizationRevision, !self.helperBusy else { return }
             let previous = self.helperAuthorized
@@ -2296,53 +2300,153 @@ final class AwakeManager: ObservableObject {
     func installClosedLidHelper() { changeAuthorization(remove: false) }
     func uninstallClosedLidHelper() { changeAuthorization(remove: true) }
 
+    nonisolated private static func shellSingleQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
+    }
+
+    nonisolated static func restrictedInstallScript(sourcePath: String, username: String) -> String? {
+        guard username.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil else { return nil }
+        let quotedSrc = shellSingleQuote(sourcePath)
+        let helperDir = LidAuthorization.restrictedHelperDir
+        let helperDst = LidAuthorization.restrictedHelperPath
+        let sudoersDst = LidAuthorization.sudoersPath
+        return """
+        set -eu
+        for dir in /Library /private/etc /private/etc/sudoers.d; do
+            [ ! -L "$dir" ] || exit 1
+        done
+        if [ -d /private/etc/sudoers.d ]; then
+            [ "$(/usr/bin/stat -f %u /private/etc/sudoers.d)" = 0 ] || exit 1
+            [ "$(( 0$(/usr/bin/stat -f %p /private/etc/sudoers.d) & 022 ))" = 0 ] || exit 1
+        fi
+        if [ -L \(helperDir) ]; then exit 1; fi
+        if [ ! -d \(helperDir) ]; then
+            /bin/mkdir -p -m 0755 \(helperDir)
+            /usr/sbin/chown root:wheel \(helperDir)
+        else
+            [ "$(/usr/bin/stat -f %u \(helperDir))" = 0 ] || exit 1
+            [ "$(( 0$(/usr/bin/stat -f %p \(helperDir)) & 022 ))" = 0 ] || exit 1
+        fi
+        for dir in /usr/local /usr/local/libexec; do
+            [ ! -L "$dir" ] || exit 1
+            if [ -d "$dir" ]; then
+                [ "$(( 0$(/usr/bin/stat -f %p "$dir") & 002 ))" = 0 ] || exit 1
+            fi
+        done
+        /bin/rm -f /usr/local/libexec/skylight-pmset
+        tmp_bin="\(helperDst).tmp.$$"
+        tmp_rule="/private/etc/sudoers.d/.skylight-pmset.tmp.$$"
+        trap '/bin/rm -f "$tmp_bin" "$tmp_rule"' EXIT
+        /bin/cp \(quotedSrc) "$tmp_bin"
+        /usr/sbin/chown root:wheel "$tmp_bin"
+        /bin/chmod 0755 "$tmp_bin"
+        /bin/mv -f "$tmp_bin" \(helperDst)
+        /usr/bin/printf '%s ALL=(root) NOPASSWD: %s\\n' '\(username)' '\(helperDst)' > "$tmp_rule"
+        /usr/sbin/chown root:wheel "$tmp_rule"
+        /bin/chmod 0440 "$tmp_rule"
+        /usr/sbin/visudo -cf "$tmp_rule" >/dev/null
+        /bin/mv -f "$tmp_rule" \(sudoersDst)
+        """
+    }
+
     private func changeAuthorization(remove: Bool) {
         guard !helperBusy, !exiting, remove || !stopOnClose else { return }
-        guard remove || LidAuthorization.identity != nil else {
-            authorizationError = L10n.t("此版本未通过签名验证，无法启用合盖助手。", "Lid service signature verification failed.")
-            return
-        }
         helperBusy = true
         authorizationError = ""
         authorizationRevision += 1
         sleepRevision += 1
         let lease = sleepOverride
+        let signed = LidAuthorization.identity != nil
         Task {
             let failure = L10n.t("未能确认恢复休眠，已保留授权。", "Restore unconfirmed. Authorization retained.")
-            let error = await Task.detached(priority: .userInitiated) { () -> String? in
-                LidAuthorization.prepare(restore: lease.restore, legacy: { LidAuthorization.legacyExists },
-                                         read: Self.sleepDisabled, clean: {
-                    // Only remove the two known legacy files. Never install a sudo rule.
-                    let script = """
-                    set -eu
-                    if [ -L /private/etc/sudoers.d ]; then exit 1; fi
-                    if [ -d /private/etc/sudoers.d ]; then
-                        [ "$(/usr/bin/stat -f %u /private/etc/sudoers.d)" = 0 ] || exit 1
-                        [ "$(( 0$(/usr/bin/stat -f %p /private/etc/sudoers.d) & 022 ))" = 0 ] || exit 1
-                    fi
-                    for dir in /usr/local /usr/local/libexec; do
-                        [ ! -L "$dir" ] || exit 1
-                        if [ -d "$dir" ]; then
-                            [ "$(( 0$(/usr/bin/stat -f %p "$dir") & 002 ))" = 0 ] || exit 1
+            if signed {
+                let error = await Task.detached(priority: .userInitiated) { () -> String? in
+                    LidAuthorization.prepare(restore: lease.restore, legacy: { LidAuthorization.legacyExists },
+                                             read: Self.sleepDisabled, clean: {
+                        // Only remove known legacy/restricted helper files before registering SMAppService.
+                        let script = """
+                        set -eu
+                        if [ -L /private/etc/sudoers.d ]; then exit 1; fi
+                        if [ -d /private/etc/sudoers.d ]; then
+                            [ "$(/usr/bin/stat -f %u /private/etc/sudoers.d)" = 0 ] || exit 1
+                            [ "$(( 0$(/usr/bin/stat -f %p /private/etc/sudoers.d) & 022 ))" = 0 ] || exit 1
                         fi
-                    done
-                    /bin/rm -f /private/etc/sudoers.d/skylight-pmset /usr/local/libexec/skylight-pmset
-                    """
-                    return Self.runAdminShellScript(script)
-                }, failure: failure)
-            }.value
-            if let error { authorizationError = error }
-            else {
-                ownsSleepSetting = false
-                let service = LidAuthorization.service
-                do {
-                    switch LidAuthorization.change(remove: remove, status: service.status) {
-                    case .unregister: try await service.unregister()
-                    case .register: try service.register()
-                    case .settings, .none: break
+                        for dir in /usr/local /usr/local/libexec; do
+                            [ ! -L "$dir" ] || exit 1
+                            if [ -d "$dir" ]; then
+                                [ "$(( 0$(/usr/bin/stat -f %p "$dir") & 002 ))" = 0 ] || exit 1
+                            fi
+                        done
+                        if [ ! -L /Library/PrivilegedHelperTools ] && [ -d /Library/PrivilegedHelperTools ]; then
+                            [ "$(/usr/bin/stat -f %u /Library/PrivilegedHelperTools)" = 0 ] || exit 1
+                            [ "$(( 0$(/usr/bin/stat -f %p /Library/PrivilegedHelperTools) & 022 ))" = 0 ] || exit 1
+                            /bin/rm -f /Library/PrivilegedHelperTools/local.daikin.air.ha-menu.pmset
+                        fi
+                        /bin/rm -f /private/etc/sudoers.d/skylight-pmset /usr/local/libexec/skylight-pmset
+                        """
+                        return Self.runAdminShellScript(script)
+                    }, failure: failure)
+                }.value
+                if let error { authorizationError = error }
+                else {
+                    ownsSleepSetting = false
+                    let service = LidAuthorization.service
+                    do {
+                        switch LidAuthorization.change(remove: remove, status: service.status) {
+                        case .unregister: try await service.unregister()
+                        case .register: try service.register()
+                        case .settings, .none: break
+                        }
+                        if !remove && service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+                    } catch { authorizationError = error.localizedDescription }
+                }
+            } else {
+                // Unsigned / Ad-hoc build backend: hardened restricted helper + single-user sudoers rule.
+                let error = await Task.detached(priority: .userInitiated) { () -> String? in
+                    guard lease.restore() else { return failure }
+                    guard Self.sleepDisabled() == false else { return failure }
+                    if remove {
+                        let removeScript = """
+                        set -eu
+                        if [ -L /private/etc/sudoers.d ]; then exit 1; fi
+                        if [ -d /private/etc/sudoers.d ]; then
+                            [ "$(/usr/bin/stat -f %u /private/etc/sudoers.d)" = 0 ] || exit 1
+                            [ "$(( 0$(/usr/bin/stat -f %p /private/etc/sudoers.d) & 022 ))" = 0 ] || exit 1
+                        fi
+                        for dir in /usr/local /usr/local/libexec; do
+                            [ ! -L "$dir" ] || exit 1
+                            if [ -d "$dir" ]; then
+                                [ "$(( 0$(/usr/bin/stat -f %p "$dir") & 002 ))" = 0 ] || exit 1
+                            fi
+                        done
+                        if [ ! -L /Library/PrivilegedHelperTools ] && [ -d /Library/PrivilegedHelperTools ]; then
+                            [ "$(/usr/bin/stat -f %u /Library/PrivilegedHelperTools)" = 0 ] || exit 1
+                            [ "$(( 0$(/usr/bin/stat -f %p /Library/PrivilegedHelperTools) & 022 ))" = 0 ] || exit 1
+                            /bin/rm -f /Library/PrivilegedHelperTools/local.daikin.air.ha-menu.pmset
+                        fi
+                        /bin/rm -f /private/etc/sudoers.d/skylight-pmset /usr/local/libexec/skylight-pmset
+                        """
+                        return Self.runAdminShellScript(removeScript)
+                    } else {
+                        guard let bundled = LidAuthorization.bundledPmsetURL,
+                              FileManager.default.isExecutableFile(atPath: bundled.path),
+                              let expected = LidAuthorization.expectedPmsetSHA256,
+                              LidAuthorization.sha256(ofFile: bundled.path) == expected else {
+                            return L10n.t("安装包内缺少合盖助手或校验失败，请重新下载应用。",
+                                          "Bundled lid helper is missing or failed integrity check.")
+                        }
+                        guard let script = Self.restrictedInstallScript(sourcePath: bundled.path, username: NSUserName()) else {
+                            return L10n.t("当前系统用户名格式不支持自动授权。",
+                                          "Current username format is not supported for automatic authorization.")
+                        }
+                        if let err = Self.runAdminShellScript(script) { return err }
+                        return LidAuthorization.restrictedHelperReady
+                            ? nil
+                            : L10n.t("授权安装未完成或校验未通过，请重试。", "Helper installation could not be verified.")
                     }
-                    if !remove && service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
-                } catch { authorizationError = error.localizedDescription }
+                }.value
+                if let error { authorizationError = error }
+                else { ownsSleepSetting = false }
             }
             let wasAuthorized = helperAuthorized
             helperBusy = false

@@ -19,6 +19,7 @@ if [[ "${SKYLIGHT_LOCAL_DEVELOPMENT:-0}" == 1 ]]; then
   mode_flags=(-D SKYLIGHT_LOCAL_DEVELOPMENT)
 fi
 HELPER_DST="$MACOS_DIR/SkylightLid"
+PMSET_DST="$RESOURCES_DIR/skylight-pmset"
 LABEL=local.daikin.air.ha-menu.lid
 MIN_MACOS="13.0"
 
@@ -73,7 +74,14 @@ for arch in arm64 x86_64; do
 done
 lipo -create -output "$HELPER_DST" "$BUILD_DIR/Lid-arm64" "$BUILD_DIR/Lid-x86_64"
 rm -f "$BUILD_DIR/Lid-arm64" "$BUILD_DIR/Lid-x86_64"
-for binary in "$EXECUTABLE" "$HELPER_DST"; do
+
+clang -O2 -Wall -Wextra -mmacosx-version-min="$MIN_MACOS" \
+  -arch arm64 -arch x86_64 \
+  "$ROOT_DIR/Sources/Helper/skylight-pmset.c" \
+  -o "$PMSET_DST"
+chmod 755 "$PMSET_DST"
+
+for binary in "$EXECUTABLE" "$HELPER_DST" "$PMSET_DST"; do
   archs=" $(lipo -archs "$binary") "
   [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || exit 1
 done
@@ -85,8 +93,11 @@ cp "$ROOT_DIR/Resources/Sponsor-Alipay.jpg" "$RESOURCES_DIR/Sponsor-Alipay.jpg"
 cp "$ROOT_DIR/Resources/Sponsor-WeChat.jpg" "$RESOURCES_DIR/Sponsor-WeChat.jpg"
 
 codesign --force --options runtime --sign "$SIGN_ID" --identifier "$LABEL" "$HELPER_DST"
+codesign --force --options runtime --sign "$SIGN_ID" --identifier "local.daikin.air.ha-menu.pmset" "$PMSET_DST"
 digest="$(shasum -a 256 "$HELPER_DST" | awk '{print $1}')"
+pmset_digest="$(shasum -a 256 "$PMSET_DST" | awk '{print $1}')"
 /usr/libexec/PlistBuddy -c "Add :SkylightHelperSHA256 string $digest" "$STAGE_DIR/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :SkylightPmsetSHA256 string $pmset_digest" "$STAGE_DIR/Contents/Info.plist"
 codesign --force --options runtime --sign "$SIGN_ID" "$STAGE_DIR"
 codesign --verify --strict --deep "$STAGE_DIR"
 rm -rf "$APP_DIR"

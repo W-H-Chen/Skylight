@@ -11,7 +11,7 @@
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Release](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![Changelog](https://img.shields.io/badge/Changelog-v3.4.1-green)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v3.4.2-green)](CHANGELOG.md)
 
 </div>
 
@@ -143,7 +143,7 @@ git clone https://github.com/W-H-Chen/daikin-air-notch.git
 cd daikin-air-notch
 chmod +x build.sh
 ./build.sh
-open "build/Skylight-v3.4.1.app"
+open "build/Skylight-v3.4.2.app"
 ```
 
 The default ad-hoc build supports regular Awake and stopping on lid close. For local helper testing set both `SKYLIGHT_LOCAL_DEVELOPMENT=1` and `SKYLIGHT_SIGN_ID="Apple Development:"`. Use the same mode for package verification. For distribution, unset development mode, sign with Developer ID Application and notarize separately. Quit older copies and confirm sleep is restored. Move the signed app to a stable Applications location before requesting admin approval in System Settings. Revoking unregisters the service. Its binary stays inside the app bundle with no separate installed copy.

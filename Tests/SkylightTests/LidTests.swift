@@ -64,10 +64,17 @@ import ServiceManagement
 
     for status: SMAppService.Status in [.notRegistered, .requiresApproval, .enabled, .notFound] {
         precondition(LidAuthorization.resolve(legacy: true, signed: true, status: status) == .legacy)
-        precondition(LidAuthorization.resolve(legacy: false, signed: false, status: status) == .missing)
+        precondition(LidAuthorization.resolve(legacy: true, signed: false, status: status, helperReady: true) == .legacy)
+        precondition(LidAuthorization.resolve(legacy: false, signed: false, status: status, helperReady: false) == .missing)
+        precondition(LidAuthorization.resolve(legacy: false, signed: false, status: status, helperReady: true) == .authorized)
         let expected: LidAuthorization = status == .enabled ? .authorized : status == .requiresApproval ? .pending : .missing
         precondition(LidAuthorization.resolve(legacy: false, signed: true, status: status) == expected)
     }
+    // Validate unsigned restricted-helper install script generation & username injection rejection
+    precondition(AwakeManager.restrictedInstallScript(sourcePath: "/Applications/Skylight.app/Contents/Resources/skylight-pmset", username: "bad user") == nil)
+    precondition(AwakeManager.restrictedInstallScript(sourcePath: "/Applications/Skylight.app/Contents/Resources/skylight-pmset", username: "a;rm -rf /") == nil)
+    let installScript = AwakeManager.restrictedInstallScript(sourcePath: "/Applications/Skylight.app/Contents/Resources/skylight-pmset", username: "whchen")!
+    precondition(installScript.contains("/usr/sbin/visudo -cf") && installScript.contains("0440") && installScript.contains(LidAuthorization.restrictedHelperPath))
     typealias Auth = LidAuthorization
     precondition(Auth.change(remove: false, status: .notRegistered) == .register)
     precondition(Auth.change(remove: false, status: .requiresApproval) == .settings)

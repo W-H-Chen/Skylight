@@ -17,14 +17,14 @@ plutil -lint "$info" "$daemon"
 [[ "$(plutil -extract BundleProgram raw "$daemon")" == Contents/MacOS/SkylightLid ]]
 /usr/libexec/PlistBuddy -c "Print :MachServices:$label" "$daemon" | grep -qx true
 codesign -dv "$app/Contents/MacOS/SkylightLid" 2>&1 | grep -Fx "Identifier=$label"
-[[ ! -e "$app/Contents/Resources/skylight-pmset" && ! -e "$app/Contents/Resources/skylight-sleep-guard" ]]
+[[ ! -e "$app/Contents/Resources/skylight-sleep-guard" ]]
 codesign --verify --strict --deep --verbose=2 "$app"
 for key in CFBundleShortVersionString CFBundleVersion LSMinimumSystemVersion CFBundleIdentifier; do
   expected="$(/usr/libexec/PlistBuddy -c "Print :$key" Resources/Info.plist)"
   [[ "$expected" == "$(/usr/libexec/PlistBuddy -c "Print :$key" "$info")" ]]
   echo "$key = $expected"
 done
-for file in MacOS/Skylight MacOS/SkylightLid; do
+for file in MacOS/Skylight MacOS/SkylightLid Resources/skylight-pmset; do
   binary="$app/Contents/$file"
   cmp "$binary" "$build/$name.app/Contents/$file"
   archs=" $(lipo -archs "$binary") "
@@ -34,14 +34,16 @@ for file in MacOS/Skylight MacOS/SkylightLid; do
 done
 expected="$(/usr/libexec/PlistBuddy -c 'Print :SkylightHelperSHA256' "$info")"
 [[ "$expected" == "$(shasum -a 256 "$app/Contents/MacOS/SkylightLid" | awk '{print $1}')" ]]
-echo "Helper SHA-256 verified"
+expected_pmset="$(/usr/libexec/PlistBuddy -c 'Print :SkylightPmsetSHA256' "$info")"
+[[ "$expected_pmset" == "$(shasum -a 256 "$app/Contents/Resources/skylight-pmset" | awk '{print $1}')" ]]
+echo "Helper & pmset SHA-256 verified"
 for icon in Resources/AppIcon.icns Resources/AppIcon-{night,pearl,breeze,sunrise}.png; do
   cmp "$icon" "$app/Contents/$icon"
 done
 echo "All app icon resources verified"
 shasum -a 256 "$archive"
 if codesign -dv "$app" 2>&1 | grep -q 'TeamIdentifier=not set'; then
-  echo "Ad-hoc package. Privileged operation disabled."
+  echo "Ad-hoc package. Restricted helper (skylight-pmset + pipe guard) enabled."
 else
   flags=()
   sig_info="$(codesign -dvv "$app" 2>&1)"

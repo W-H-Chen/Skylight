@@ -650,12 +650,10 @@ struct AwakeDashboardView: View {
     @ViewBuilder private var lidControls: some View {
         let legacy = awake.authorization == .legacy
         let pending = awake.authorization == .pending
-        let signed = LidAuthorization.identity != nil
         AwakeToggleItem(
             title: L10n.t("合盖不休眠", "Closed-Lid Awake"),
             badgeText: awake.stopOnClose ? nil
-                : (awake.helperAuthorized ? L10n.t("已授权", "Authorized")
-                   : (signed ? L10n.t("未授权", "Unauthorized") : L10n.t("未签名", "Unsigned"))),
+                : (awake.helperAuthorized ? L10n.t("已授权", "Authorized") : L10n.t("未授权", "Unauthorized")),
             badgeColor: awake.helperAuthorized ? activeGreen : warningAmber,
             isOn: Binding(get: { !awake.stopOnClose && awake.helperAuthorized && awake.editing.closedLidEnabled },
                           set: { if !awake.stopOnClose && awake.helperAuthorized { awake.editing.closedLidEnabled = $0 } })
@@ -663,31 +661,14 @@ struct AwakeDashboardView: View {
         .disabled(awake.stopOnClose || awake.helperBusy || !awake.helperAuthorized)
         .opacity((awake.stopOnClose || !awake.helperAuthorized) ? 0.55 : 1)
         if !awake.stopOnClose && !awake.helperAuthorized {
-            if !signed && !legacy {
-                HStack(spacing: 7) {
-                    Image(systemName: "lock.slash")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(warningAmber)
-                    Text(L10n.t("临时签名版本无法启用合盖助手，普通常醒仍可正常使用。",
-                                "Ad-hoc builds cannot enable the lid helper. Regular Awake remains available."))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 9)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(warningAmber.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            } else {
-                inlineNoticeStrip(
-                    color: warningAmber, symbol: "lock.shield",
-                    text: legacy ? L10n.t("检测到旧版授权，请更新授权以继续使用。", "Update legacy access to continue.")
-                        : pending ? L10n.t("请在系统设置中允许后台服务。", "Allow the background service in System Settings.")
-                        : L10n.t("合盖不休眠需要系统授权\n授权一次即可使用，可随时移除。", "Closed-lid mode needs system access.\nAuthorize once, revoke anytime."),
-                    buttonTitle: legacy ? L10n.t("更新授权", "Update") : pending ? L10n.t("系统设置", "Settings") : L10n.t("授权", "Authorize"),
-                    loading: awake.helperBusy
-                ) { awake.installClosedLidHelper() }
-            }
+            inlineNoticeStrip(
+                color: warningAmber, symbol: "lock.shield",
+                text: legacy ? L10n.t("检测到旧版或需更新的合盖授权，请更新后继续使用。", "Update lid helper authorization to continue.")
+                    : pending ? L10n.t("请在系统设置中允许后台服务。", "Allow the background service in System Settings.")
+                    : L10n.t("合盖不休眠需要系统授权\n授权一次即可使用，可随时移除。", "Closed-lid mode needs system access.\nAuthorize once, revoke anytime."),
+                buttonTitle: legacy ? L10n.t("更新授权", "Update") : pending ? L10n.t("系统设置", "Settings") : L10n.t("授权", "Authorize"),
+                loading: awake.helperBusy
+            ) { awake.installClosedLidHelper() }
         }
         if !awake.authorizationError.isEmpty {
             Text(awake.authorizationError).font(.caption).foregroundStyle(errorRed)

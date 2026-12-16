@@ -85,6 +85,11 @@ struct ChangelogRelease: Identifiable {
     }
 
     static let all: [ChangelogRelease] = [
+        ChangelogRelease(version: "v3.4.2", date: "2026-12-16", items: [
+            ChangelogItem(tag: .improved, zh: "无签名 / 临时签名版本全面支持「合盖不休眠」，无需付费 Apple 开发者账号即可一次授权使用并随时移除。", en: "Full Closed-Lid Awake support on unsigned / Ad-hoc builds with one-time authorization and one-click revocation, no paid Apple Developer account required."),
+            ChangelogItem(tag: .improved, zh: "受限助手升级安装至 `/Library/PrivilegedHelperTools`（仅接受 4 个固定动作、单用户 `sudoers` + `visudo` 校验 + 每次调用校验 SHA-256 与权限），并自动迁移旧版 `/usr/local/libexec` 助手。", en: "Restricted helper installs to `/Library/PrivilegedHelperTools` with 4 fixed actions, single-user `visudo`-validated `sudoers`, per-call SHA-256/ownership checks, and automatic legacy cleanup."),
+            ChangelogItem(tag: .added, zh: "新增独立管道守护进程（`SkylightLid --guard`），无签名版同样支持主程序崩溃 / 卡死 / 高温时自动恢复系统休眠。", en: "Added an independent pipe guard (`SkylightLid --guard`) providing automatic sleep restoration on crash, hang, or overheating for unsigned builds.")
+        ]),
         ChangelogRelease(version: "v3.4.1", date: "2026-12-16", items: [
             ChangelogItem(tag: .fixed, zh: "安全与签名加固：切换图标不再修改已签名 `.app` 包；移除硬编码默认 MQTT 账号并离开连接页清空密码草稿；局域网地址限定私网与本地主机名；数据库启用防符号链接打开与权限加固；导出 CSV 防公式注入；旧助手清理兼容 Homebrew `/usr/local`。", en: "Security & signing: icon switching no longer mutates the signed `.app` bundle; removed hardcoded default MQTT username; restricted LAN addresses to private/local hosts; hardened SQLite open flags and permissions; neutralized CSV formula injection; legacy cleanup now supports Homebrew `/usr/local`."),
             ChangelogItem(tag: .fixed, zh: "常醒与合盖守护修复：守护断连后客户端清理失效租约、服务端每 10 秒重试恢复；编辑备用供电定时不再取消实时「本次合盖关闭」；修复双窗口编辑与快捷键录制冲突、全角数字输入及未授权开关提示。", en: "Awake & lid helper: cleared stale XPC ownership and added 10s rollback retries on disconnect; editing inactive timers preserves live Stop-on-Close; fixed cross-window editing/hotkey conflicts, full-width digit input, and unauthorized toggle states."),
