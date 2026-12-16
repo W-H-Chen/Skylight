@@ -816,63 +816,246 @@ struct DeviceDisplay {
         }
     }
 
+    private static let storageLimitKey = "storageLimitOption35"
+
+    private static func loadInitialStorageLimit() -> StorageLimitOption {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: storageLimitKey) != nil,
+           let option = StorageLimitOption(rawValue: defaults.integer(forKey: storageLimitKey)) {
+            return option
+        }
+        return defaults.bool(forKey: "limitHistory34") ? .mb512 : .unlimited
+    }
+
     @Published var storageBytes: Int64 = 0
-    @Published var confirmCleanup = false
-    @Published var cleaning = false
-    @Published var cleanupMessage = ""
-    @Published var limitHistory = UserDefaults.standard.bool(forKey: "limitHistory34") {
+    @Published var storageBreakdown = StorageBreakdown()
+    @Published var storageBusy = false
+    @Published var storageStatusMessage = ""
+    @Published var storageLimit: StorageLimitOption = Meter.loadInitialStorageLimit() {
         didSet {
-            UserDefaults.standard.set(limitHistory, forKey: "limitHistory34")
+            UserDefaults.standard.set(storageLimit.rawValue, forKey: Self.storageLimitKey)
+            UserDefaults.standard.set(storageLimit != .unlimited, forKey: "limitHistory34")
             scheduleStorageCheck()
         }
     }
     private var storageTask: Task<Void, Never>?
-    func refreshStorageBytes() {
+
+    func refreshStorageBreakdown() {
         Task { [weak self] in
-            let bytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
-            self?.storageBytes = bytes
+            await self?.refreshStorageBreakdownAsync()
         }
+    }
+
+    func refreshStorageBreakdownAsync() async {
+        let history = historyStore
+        let airRows: Int64
+        if let history {
+            airRows = await Task.detached(priority: .utility) { history.rowCount() }.value
+        } else {
+            airRows = 0
+        }
+        let trafficCounts = await traffic.tableCounts()
+        let breakdown = await Task.detached(priority: .utility) {
+            HistoryMaintenance.breakdown(airRows: airRows, trafficCounts: trafficCounts)
+        }.value
+        storageBreakdown = breakdown
+        storageBytes = breakdown.totalBytes
     }
 
     func scheduleStorageCheck() {
         storageTask?.cancel()
-        guard limitHistory else { return }
+        guard storageLimit.maxBytes != nil else { return }
         storageTask = Task { [weak self] in
             while !Task.isCancelled {
-                let bytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
-                if bytes >= HistoryMaintenance.threshold {
-                    await self?.cleanHistory(manual: false)
-                }
-                do { try await Task.sleep(for: .seconds(86400)) } catch { return }
+                await self?.enforceStorageLimit()
+                do { try await Task.sleep(for: .seconds(21_600)) } catch { return }
             }
         }
     }
 
-    func cleanHistory(manual: Bool) async {
-        guard !cleaning else { return }
-        cleaning = true
-        let cutoff = Int64(Date().timeIntervalSince1970) - 90 * 86400
+    func enforceStorageLimit() async {
+        guard let initialLimit = storageLimit.maxBytes, !storageBusy else { return }
+        storageBusy = true
+        defer { storageBusy = false }
+
+        let initialBytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
+        guard !Task.isCancelled else { return }
+        guard initialBytes > initialLimit else {
+            storageBytes = initialBytes
+            return
+        }
+
+        var currentBytes = initialBytes
+        var anyDeleted = false
         let history = historyStore
-        // Compact on both manual and automatic threshold cleanup so on-disk size actually drops below 512 MiB.
-        let historyOK: Bool
-        if let history {
-            historyOK = await Task.detached(priority: .utility) {
-                history.prune(before: cutoff, compact: true)
+
+        for _ in 0..<12 {
+            guard !Task.isCancelled, let activeLimit = storageLimit.maxBytes else { break }
+            let target = Int64(Double(activeLimit) * 0.85)
+            guard currentBytes > target else { break }
+
+            let (airSize, trafficSize) = await Task.detached(priority: .utility) {
+                (HistoryMaintenance.fileBytes("history.sqlite"),
+                 HistoryMaintenance.fileBytes("traffic.sqlite"))
+            }.value
+            guard !Task.isCancelled else { break }
+            let airRows: Int64 = if let history {
+                await Task.detached(priority: .utility) { history.rowCount() }.value
+            } else {
+                0
+            }
+            let tCounts = await traffic.tableCounts()
+            let trafficRows = tCounts.apps + tCounts.hosts + tCounts.alerts
+            guard !Task.isCancelled else { break }
+
+            let preferAir = (airSize >= trafficSize && airRows > 0) || trafficRows == 0
+            var result: (removed: Int, compacted: Bool) = (0, true)
+
+            if preferAir, let history, airRows > 0 {
+                let ratio = min(0.50, max(0.15, Double(currentBytes - target) / Double(max(1, airSize)) * 1.1))
+                let batch = max(2000, Int(Double(airRows) * ratio))
+                result = await Task.detached(priority: .utility) {
+                    history.pruneOldest(limit: batch, compact: true)
+                }.value
+            }
+            if result.removed == 0, trafficRows > 0 {
+                let ratio = min(0.50, max(0.15, Double(currentBytes - target) / Double(max(1, trafficSize)) * 1.1))
+                let batch = max(2000, Int(Double(trafficRows) * ratio))
+                result = await traffic.pruneOldestHistory(limit: batch, compact: true)
+            }
+            if result.removed == 0, !preferAir, let history, airRows > 0 {
+                let batch = max(2000, Int(Double(airRows) * 0.25))
+                result = await Task.detached(priority: .utility) {
+                    history.pruneOldest(limit: batch, compact: true)
+                }.value
+            }
+            if result.removed == 0 { break }
+            anyDeleted = true
+            let newBytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
+            // Stop immediately if VACUUM failed or file size did not shrink so we never wipe data in a loop.
+            if !result.compacted || newBytes >= currentBytes {
+                currentBytes = newBytes
+                break
+            }
+            currentBytes = newBytes
+        }
+
+        if anyDeleted {
+            pointsCache.removeAll()
+            historyRevision += 1
+            traffic.refreshAllSnapshots()
+        }
+        await refreshStorageBreakdownAsync()
+    }
+
+    func cleanStorage(categories: Set<StorageCategory>, range: StorageCleanRange) async {
+        guard !storageBusy, !categories.isEmpty else { return }
+        storageBusy = true
+        storageStatusMessage = ""
+        defer { storageBusy = false }
+
+        await refreshStorageBreakdownAsync()
+        let beforeBytes = storageBreakdown.totalBytes
+        let beforeRows = storageBreakdown.totalRows
+        let cutoff = range.cutoff()
+        let history = historyStore
+        let airOK: Bool
+        if categories.contains(.air), let history {
+            airOK = await Task.detached(priority: .utility) {
+                history.clean(before: cutoff, compact: true)
             }.value
         } else {
-            historyOK = true
+            airOK = true
         }
-        let trafficOK = await traffic.pruneHistory(before: cutoff, compact: true)
-        let ok = historyOK && trafficOK
-        storageBytes = await Task.detached(priority: .utility) { HistoryMaintenance.bytes() }.value
+        let trafficCategories = categories.intersection([.trafficApps, .trafficHosts, .trafficAlerts])
+        let trafficOK: Bool
+        if !trafficCategories.isEmpty {
+            trafficOK = await traffic.cleanHistory(categories: trafficCategories, before: cutoff, compact: true)
+        } else {
+            trafficOK = true
+        }
+
         pointsCache.removeAll()
         historyRevision += 1
         traffic.refreshAllSnapshots()
-        if manual || !ok {
-            cleanupMessage = ok ? L10n.t("已完成清理", "Cleanup complete") :
-                L10n.t("部分清理或压缩未完成，请稍后重试。", "Some cleanup or compaction failed. Retry later.")
+        await refreshStorageBreakdownAsync()
+
+        let freed = max(0, beforeBytes - storageBytes)
+        let removedRows = max(0, beforeRows - storageBreakdown.totalRows)
+        if airOK && trafficOK {
+            if freed > 0 || removedRows > 0 {
+                let freedText = HistoryMaintenance.formatBytes(freed)
+                storageStatusMessage = L10n.t(
+                    "清理完成：移除 \(removedRows) 条记录，释放 \(freedText)",
+                    "Cleanup complete: removed \(removedRows) records, freed \(freedText)"
+                )
+            } else {
+                storageStatusMessage = L10n.t("清理完成（所选时间范围前暂无更多可清理数据）", "Cleanup complete (no records matched the selected range)")
+            }
+        } else {
+            storageStatusMessage = L10n.t("部分清理未完成，请稍后重试。", "Some cleanup failed. Please try again later.")
         }
-        cleaning = false
+    }
+
+    func compressStorage(categories: Set<StorageCategory>, range: StorageCompressRange) async {
+        guard !storageBusy, !categories.isEmpty else { return }
+        storageBusy = true
+        storageStatusMessage = ""
+        defer { storageBusy = false }
+
+        await refreshStorageBreakdownAsync()
+        let beforeBytes = storageBreakdown.totalBytes
+        let beforeRows = storageBreakdown.totalRows
+        let cutoff = range.cutoff()
+        let history = historyStore
+
+        let airOK: Bool
+        if categories.contains(.air), let history {
+            airOK = await Task.detached(priority: .utility) {
+                history.compress(before: cutoff)
+            }.value
+        } else {
+            airOK = true
+        }
+        let trafficCategories = categories.intersection([.trafficApps, .trafficHosts])
+        let trafficOK: Bool
+        if !trafficCategories.isEmpty {
+            trafficOK = await traffic.compressHistory(categories: trafficCategories, before: cutoff)
+        } else {
+            trafficOK = true
+        }
+
+        pointsCache.removeAll()
+        historyRevision += 1
+        traffic.refreshAllSnapshots()
+        await refreshStorageBreakdownAsync()
+
+        let freed = max(0, beforeBytes - storageBytes)
+        let mergedRows = max(0, beforeRows - storageBreakdown.totalRows)
+        if airOK && trafficOK {
+            if freed > 0 || mergedRows > 0 {
+                let freedText = HistoryMaintenance.formatBytes(freed)
+                storageStatusMessage = L10n.t(
+                    "压缩完成：合并 \(mergedRows) 条记录，节省 \(freedText)",
+                    "Compressed \(mergedRows) records, saved \(freedText)"
+                )
+            } else {
+                storageStatusMessage = L10n.t("压缩完成（所选时间范围前暂无可合并的明细记录）", "Compression complete (no older granular records to merge)")
+            }
+        } else {
+            storageStatusMessage = L10n.t("部分压缩未完成，请稍后重试。", "Some compression failed. Please try again later.")
+        }
+    }
+
+    func showStorageManager() {
+        storageStatusMessage = ""
+        refreshStorageBreakdown()
+        AuxiliaryWindows.shared.present(.storage, title: L10n.t("历史存储", "History Storage")) {
+            HistoryStorageView(meter: self) {
+                AuxiliaryWindows.shared.close(.storage)
+            }
+        }
+        AuxiliaryWindows.shared.updateAppearance(windowTheme)
     }
 
     private func persistLANEntries() {
@@ -2304,7 +2487,7 @@ private struct IoTCloudStatusRow: View {
     }
 }
 
-private struct TrafficLightCloseCircleButton: View {
+struct TrafficLightCloseCircleButton: View {
     let action: () -> Void
     @StateObject private var hoverState = HoverFlagModel()
 
@@ -3574,26 +3757,49 @@ struct Panel: View {
         return VStack(alignment: .leading, spacing: 12) {
             TabArrangement(layout: $meter.tabLayout)
             Divider().opacity(0.5)
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text(L10n.t("空气与流量历史", "Air and traffic history"))
-                    Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: meter.storageBytes, countStyle: .binary))
+            Button {
+                meter.showStorageManager()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "internaldrive.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.14))
+                        )
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(L10n.t("历史存储", "History Storage"))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Text(
+                            meter.storageLimit == .unlimited
+                                ? L10n.t("查看分类占用、按范围清理或压缩数据", "Inspect usage, clean by range, or compress history")
+                                : L10n.t("上限 \(meter.storageLimit.title) · 超出后从最早数据开始清理", "Limit \(meter.storageLimit.title) · auto-cleans oldest data first")
+                        )
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                    Button(L10n.t("清理…", "Clean…")) { meter.confirmCleanup = true }
-                        .disabled(meter.cleaning)
+                    }
+                    Spacer(minLength: 8)
+                    Text(HistoryMaintenance.formatBytes(meter.storageBytes))
+                        .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
-                Toggle(L10n.t("达到 512 MiB 时清理 90 天前的记录", "Prune data older than 90 days at 512 MiB"), isOn: $meter.limitHistory)
-                    .toggleStyle(.switch).controlSize(.small).disabled(meter.cleaning)
-                Text(L10n.t("开启后立即检查，此后每天检查。自动清理释放空间供数据库复用，手动清理同时压缩文件。", "Check now and daily. Automatic cleanup reuses space. Manual cleanup also compacts files."))
-                    .foregroundStyle(.secondary).font(.caption)
-                if !meter.cleanupMessage.isEmpty { Text(meter.cleanupMessage).font(.caption) }
+                .padding(.vertical, 6)
+                .padding(.horizontal, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.04))
+                )
+                .contentShape(Rectangle())
             }
-            .onAppear { meter.refreshStorageBytes() }
-            .alert(L10n.t("永久删除 90 天前的空气、流量和提醒记录？", "Delete air, traffic and alert records older than 90 days permanently?"), isPresented: $meter.confirmCleanup) {
-                Button(L10n.t("取消", "Cancel"), role: .cancel) {}
-                Button(L10n.t("清理", "Clean"), role: .destructive) { Task { await meter.cleanHistory(manual: true) } }
-            }
+            .buttonStyle(.plain)
+            .onAppear { meter.refreshStorageBreakdown() }
             Divider().opacity(0.5)
             HStack(spacing: 10) {
                 Text(L10n.t("语言", "Language"))
@@ -4678,18 +4884,16 @@ private struct MetricDetail: View {
         }
         .padding(24)
         .frame(width: 640)
-        .background(PanelBackdrop())
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(LinearGradient(colors: [Color(nsColor: .windowBackgroundColor).opacity(0.58),
-                    Color(nsColor: .windowBackgroundColor).opacity(0.94),
-                    Color(nsColor: .windowBackgroundColor).opacity(0.58)], startPoint: .top, endPoint: .bottom))
-        )
+        .background {
+            ZStack {
+                PanelBackdrop()
+                Color(nsColor: .windowBackgroundColor).opacity(0.48)
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.85)
         )
-        .overlay { WindowEdges(top: 30, bottom: 26) }
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onChange(of: meter.historyRevision) { _ in loadPoints() }
     }

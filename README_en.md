@@ -11,7 +11,7 @@
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/daikin-air-notch/releases)
 [![Release](https://img.shields.io/github/v/release/W-H-Chen/daikin-air-notch?color=orange)](https://github.com/W-H-Chen/daikin-air-notch/releases)
-[![Changelog](https://img.shields.io/badge/Changelog-v3.4.4-green)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v3.5-green)](CHANGELOG.md)
 
 </div>
 

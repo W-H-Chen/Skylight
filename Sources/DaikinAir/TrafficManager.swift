@@ -537,11 +537,57 @@ final class TrafficManager: ObservableObject {
         }
     }
 
+    func tableCounts() async -> (apps: Int64, hosts: Int64, alerts: Int64) {
+        guard let store else { return (0, 0, 0) }
+        return await Task.detached(priority: .utility) {
+            store.tableCounts()
+        }.value
+    }
+
     func pruneHistory(before cutoff: Int64, compact: Bool) async -> Bool {
-        flushPendingToStore()
+        await cleanHistory(categories: [.trafficApps, .trafficHosts, .trafficAlerts], before: cutoff, compact: compact)
+    }
+
+    func cleanHistory(categories: Set<StorageCategory>, before cutoff: Int64?, compact: Bool) async -> Bool {
+        if cutoff == nil {
+            if categories.contains(.trafficApps) {
+                pendingAppDeltas.removeAll()
+                analysisRevision += 1
+                analysisApps = []
+                analysisTimeline = []
+                analysisHeatmap = []
+            }
+            if categories.contains(.trafficHosts) {
+                pendingHostDeltas.removeAll()
+                analysisHosts = []
+            }
+            if categories.contains(.trafficAlerts) {
+                unreadAlertCount = 0
+                alertCooldowns.removeAll()
+            }
+        }
+        // Enqueue pending batch asynchronously onto the serial store queue so @MainActor never blocks
+        // while still guaranteeing FIFO ordering ahead of the detached store operation below.
+        flushPendingToStore(sync: false)
         guard let store else { return true }
         return await Task.detached(priority: .utility) {
-            store.prune(before: cutoff, compact: compact)
+            store.clean(categories: categories, before: cutoff, compact: compact)
+        }.value
+    }
+
+    func compressHistory(categories: Set<StorageCategory>, before cutoff: Int64) async -> Bool {
+        flushPendingToStore(sync: false)
+        guard let store else { return true }
+        return await Task.detached(priority: .utility) {
+            store.compress(categories: categories, before: cutoff)
+        }.value
+    }
+
+    func pruneOldestHistory(limit: Int, compact: Bool = true) async -> (removed: Int, compacted: Bool) {
+        flushPendingToStore(sync: false)
+        guard let store else { return (0, true) }
+        return await Task.detached(priority: .utility) {
+            store.pruneOldest(limit: limit, compact: compact)
         }.value
     }
 

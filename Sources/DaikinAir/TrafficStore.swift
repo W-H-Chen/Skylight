@@ -584,23 +584,53 @@ final class TrafficStore: @unchecked Sendable {
         }
     }
 
+    func tableCounts() -> (apps: Int64, hosts: Int64, alerts: Int64) {
+        queue.sync {
+            func count(_ table: String) -> Int64 {
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(database, "SELECT COUNT(*) FROM \(table)", -1, &stmt, nil) == SQLITE_OK,
+                      let stmt else { return 0 }
+                defer { sqlite3_finalize(stmt) }
+                return sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int64(stmt, 0) : 0
+            }
+            return (count("traffic_buckets"), count("traffic_hosts"), count("traffic_alerts"))
+        }
+    }
+
     func prune(before cutoff: Int64, compact: Bool) -> Bool {
+        clean(categories: [.trafficApps, .trafficHosts, .trafficAlerts], before: cutoff, compact: compact)
+    }
+
+    func clean(categories: Set<StorageCategory>, before cutoff: Int64?, compact: Bool) -> Bool {
         queue.sync {
             var success = true
-            let tables = [
-                ("traffic_buckets", "bucket,network_id,app_id", "bucket"),
-                ("traffic_hosts", "bucket,network_id,app_id,host", "bucket"),
-                ("traffic_alerts", "id", "timestamp")
-            ]
+            var tables: [(String, String, String)] = []
+            if categories.contains(.trafficApps) {
+                tables.append(("traffic_buckets", "bucket,network_id,app_id", "bucket"))
+            }
+            if categories.contains(.trafficHosts) {
+                tables.append(("traffic_hosts", "bucket,network_id,app_id,host", "bucket"))
+            }
+            if categories.contains(.trafficAlerts) {
+                tables.append(("traffic_alerts", "id", "timestamp"))
+            }
+            guard !tables.isEmpty else { return true }
             for (table, key, time) in tables {
-                let sql = "DELETE FROM \(table) WHERE (\(key)) IN (SELECT \(key) FROM \(table) WHERE \(time) < \(cutoff) LIMIT 1000)"
-                repeat {
-                    if sqlite3_exec(database, sql, nil, nil, nil) != SQLITE_OK {
-                        NSLog("Traffic history cleanup failed for %@ (%d)", table, sqlite3_errcode(database))
+                if let cutoff {
+                    let sql = "DELETE FROM \(table) WHERE (\(key)) IN (SELECT \(key) FROM \(table) WHERE \(time) < \(cutoff) LIMIT 1000)"
+                    repeat {
+                        if sqlite3_exec(database, sql, nil, nil, nil) != SQLITE_OK {
+                            NSLog("Traffic history cleanup failed for %@ (%d)", table, sqlite3_errcode(database))
+                            success = false
+                            break
+                        }
+                    } while sqlite3_changes(database) == 1000
+                } else {
+                    if sqlite3_exec(database, "DELETE FROM \(table);", nil, nil, nil) != SQLITE_OK {
+                        NSLog("Traffic history clear failed for %@ (%d)", table, sqlite3_errcode(database))
                         success = false
-                        break
                     }
-                } while sqlite3_changes(database) == 1000
+                }
             }
             if compact {
                 if sqlite3_exec(database, "VACUUM", nil, nil, nil) != SQLITE_OK {
@@ -609,6 +639,169 @@ final class TrafficStore: @unchecked Sendable {
             }
             _ = sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil)
             return success
+        }
+    }
+
+    /// Downsamples 1-minute traffic buckets older than `cutoff` into 1-hour buckets and merges
+    /// fragmented per-host CDN rows older than `cutoff` into local-day canonical domain totals, then vacuums.
+    func compress(categories: Set<StorageCategory>, before cutoff: Int64) -> Bool {
+        queue.sync {
+            guard categories.contains(.trafficApps) || categories.contains(.trafficHosts) else { return true }
+            var success = true
+            let hourCutoff = (cutoff / 3600) * 3600
+            let tzOffset = Int64(TimeZone.current.secondsFromGMT())
+            let shiftedCutoff = cutoff + tzOffset
+            let dayCutoff = shiftedCutoff > 0 ? ((shiftedCutoff / 86_400) * 86_400) - tzOffset : 0
+
+            if categories.contains(.trafficApps), hourCutoff > 0 {
+                let sql = """
+                    BEGIN IMMEDIATE;
+                    CREATE TEMP TABLE IF NOT EXISTS _tb_agg(
+                        bucket INTEGER NOT NULL, network_id TEXT NOT NULL, app_id TEXT NOT NULL,
+                        app_name TEXT NOT NULL, bundle_path TEXT NOT NULL,
+                        rx_bytes INTEGER NOT NULL, tx_bytes INTEGER NOT NULL,
+                        lan_rx INTEGER NOT NULL, lan_tx INTEGER NOT NULL, is_proxy INTEGER NOT NULL
+                    );
+                    DELETE FROM _tb_agg;
+                    INSERT INTO _tb_agg
+                        SELECT (bucket / 3600) * 3600, network_id, app_id,
+                               MAX(app_name), MAX(bundle_path),
+                               SUM(rx_bytes), SUM(tx_bytes), SUM(lan_rx), SUM(lan_tx), MAX(is_proxy)
+                        FROM traffic_buckets
+                        WHERE bucket < \(hourCutoff)
+                        GROUP BY (bucket / 3600) * 3600, network_id, app_id;
+                    DELETE FROM traffic_buckets WHERE bucket < \(hourCutoff);
+                    INSERT INTO traffic_buckets
+                        SELECT * FROM _tb_agg
+                        WHERE true
+                        ON CONFLICT(bucket, network_id, app_id) DO UPDATE SET
+                            app_name = excluded.app_name,
+                            bundle_path = CASE WHEN excluded.bundle_path != '' THEN excluded.bundle_path ELSE traffic_buckets.bundle_path END,
+                            rx_bytes = traffic_buckets.rx_bytes + excluded.rx_bytes,
+                            tx_bytes = traffic_buckets.tx_bytes + excluded.tx_bytes,
+                            lan_rx = traffic_buckets.lan_rx + excluded.lan_rx,
+                            lan_tx = traffic_buckets.lan_tx + excluded.lan_tx,
+                            is_proxy = max(traffic_buckets.is_proxy, excluded.is_proxy);
+                    DROP TABLE _tb_agg;
+                    COMMIT;
+                    """
+                if sqlite3_exec(database, sql, nil, nil, nil) != SQLITE_OK {
+                    let errCode = sqlite3_errcode(database)
+                    _ = sqlite3_exec(database, "ROLLBACK;", nil, nil, nil)
+                    NSLog("Traffic buckets compression failed (%d)", errCode)
+                    success = false
+                }
+            }
+
+            if categories.contains(.trafficHosts), dayCutoff > 0 {
+                let sql = """
+                    BEGIN IMMEDIATE;
+                    CREATE TEMP TABLE IF NOT EXISTS _th_agg(
+                        bucket INTEGER NOT NULL, network_id TEXT NOT NULL, app_id TEXT NOT NULL,
+                        domain TEXT NOT NULL, host TEXT NOT NULL,
+                        rx_bytes INTEGER NOT NULL, tx_bytes INTEGER NOT NULL
+                    );
+                    DELETE FROM _th_agg;
+                    INSERT INTO _th_agg
+                        SELECT (((bucket + \(tzOffset)) / 86400) * 86400) - \(tzOffset), network_id, app_id,
+                               CASE WHEN domain IN ('Proxy Tunnel', '代理通道') THEN 'Proxy Tunnel' ELSE domain END AS canon,
+                               CASE WHEN domain IN ('Proxy Tunnel', '代理通道') THEN 'Proxy Tunnel' ELSE domain END AS canon_host,
+                               SUM(rx_bytes), SUM(tx_bytes)
+                        FROM traffic_hosts
+                        WHERE bucket < \(dayCutoff)
+                        GROUP BY (((bucket + \(tzOffset)) / 86400) * 86400) - \(tzOffset), network_id, app_id, canon;
+                    DELETE FROM traffic_hosts WHERE bucket < \(dayCutoff);
+                    INSERT INTO traffic_hosts
+                        SELECT * FROM _th_agg
+                        WHERE true
+                        ON CONFLICT(bucket, network_id, app_id, host) DO UPDATE SET
+                            rx_bytes = traffic_hosts.rx_bytes + excluded.rx_bytes,
+                            tx_bytes = traffic_hosts.tx_bytes + excluded.tx_bytes;
+                    DROP TABLE _th_agg;
+                    COMMIT;
+                    """
+                if sqlite3_exec(database, sql, nil, nil, nil) != SQLITE_OK {
+                    let errCode = sqlite3_errcode(database)
+                    _ = sqlite3_exec(database, "ROLLBACK;", nil, nil, nil)
+                    NSLog("Traffic hosts compression failed (%d)", errCode)
+                    success = false
+                }
+            }
+
+            if sqlite3_exec(database, "VACUUM;", nil, nil, nil) != SQLITE_OK {
+                success = false
+            }
+            _ = sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil)
+            return success
+        }
+    }
+
+    /// Deletes approximately `limit` oldest rows across traffic tables in bounded batches
+    /// (protecting newer alerts from being dropped ahead of older traffic buckets) and optionally compacts.
+    func pruneOldest(limit: Int, compact: Bool = true) -> (removed: Int, compacted: Bool) {
+        queue.sync {
+            guard limit > 0 else { return (0, true) }
+            func scalarInt64(_ sql: String) -> Int64? {
+                var stmt: OpaquePointer?
+                guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK,
+                      let stmt else { return nil }
+                defer { sqlite3_finalize(stmt) }
+                guard sqlite3_step(stmt) == SQLITE_ROW, sqlite3_column_type(stmt, 0) != SQLITE_NULL else { return nil }
+                return sqlite3_column_int64(stmt, 0)
+            }
+            func deleteBatched(table: String, key: String, timeCol: String, targetCount: Int, beforeCutoff: Int64? = nil) -> Int {
+                var remaining = targetCount
+                var deletedTotal = 0
+                while remaining > 0 {
+                    let batch = min(remaining, 2000)
+                    let whereClause = beforeCutoff.map { "WHERE \(timeCol) <= \($0) " } ?? ""
+                    let sql = """
+                        DELETE FROM \(table) WHERE (\(key)) IN (
+                            SELECT \(key) FROM \(table) \(whereClause)ORDER BY \(timeCol) ASC LIMIT \(batch)
+                        );
+                        """
+                    guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else { break }
+                    let deleted = Int(sqlite3_changes(database))
+                    deletedTotal += deleted
+                    remaining -= deleted
+                    if deleted < batch { break }
+                }
+                return deletedTotal
+            }
+
+            let appCount = scalarInt64("SELECT COUNT(*) FROM traffic_buckets") ?? 0
+            let hostCount = scalarInt64("SELECT COUNT(*) FROM traffic_hosts") ?? 0
+            let alertCount = scalarInt64("SELECT COUNT(*) FROM traffic_alerts") ?? 0
+            let primaryRows = appCount + hostCount
+            var totalRemoved = 0
+
+            if primaryRows > 0 {
+                let primarySpecs: [(table: String, key: String, count: Int64)] = [
+                    ("traffic_buckets", "bucket,network_id,app_id", appCount),
+                    ("traffic_hosts", "bucket,network_id,app_id,host", hostCount)
+                ]
+                var newestPrunedBucket: Int64 = 0
+                for spec in primarySpecs where spec.count > 0 {
+                    let share = max(1, Int((Double(limit) * Double(spec.count) / Double(primaryRows)).rounded()))
+                    if let boundary = scalarInt64("SELECT MAX(bucket) FROM (SELECT bucket FROM \(spec.table) ORDER BY bucket ASC LIMIT \(share))") {
+                        newestPrunedBucket = max(newestPrunedBucket, boundary)
+                    }
+                    totalRemoved += deleteBatched(table: spec.table, key: spec.key, timeCol: "bucket", targetCount: share)
+                }
+                if alertCount > 0 && newestPrunedBucket > 0 {
+                    totalRemoved += deleteBatched(table: "traffic_alerts", key: "id", timeCol: "timestamp",
+                                                  targetCount: min(limit, Int(alertCount)), beforeCutoff: newestPrunedBucket)
+                }
+            } else if alertCount > 0 {
+                totalRemoved += deleteBatched(table: "traffic_alerts", key: "id", timeCol: "timestamp", targetCount: limit)
+            }
+
+            var compacted = true
+            if totalRemoved > 0 && compact {
+                compacted = sqlite3_exec(database, "VACUUM;", nil, nil, nil) == SQLITE_OK
+                _ = sqlite3_exec(database, "PRAGMA wal_checkpoint(TRUNCATE);", nil, nil, nil)
+            }
+            return (totalRemoved, compacted)
         }
     }
 

@@ -80,6 +80,7 @@ struct RegressionTests {
         checkEqual(race.elapsed(raw: 300, now: 300, threshold: 60, force: true) { true }, 0)
         precondition(!Video.isVideo(type: "PreventUserIdleDisplaySleep", name: "paused video", process: "IINA"))
         tests.testStorage()
+        tests.testStorageManagement()
         print("PASS: dim stages, 10201 brightness pairs, last-moment playback and history retention")
         var media = Video()
         var timer = AwakeManager.IdleLock()
@@ -272,6 +273,134 @@ struct RegressionTests {
         checkEqual(sqlite3_step(stmt), SQLITE_ROW)
         checkEqual(sqlite3_column_int(stmt, 0), 2)
         checkEqual(sqlite3_step(stmt), SQLITE_DONE)
+    }
+
+    func testStorageManagement() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let history = HistoryStore(url: dir.appendingPathComponent("history.sqlite"))!
+        let traffic = TrafficStore(url: dir.appendingPathComponent("traffic.sqlite"))!
+        defer { withExtendedLifetime((history, traffic)) {} }
+
+        // 1. Air quality compression preserves exact average/min/max/count and is idempotent.
+        let tzOffset = Int64(TimeZone.current.secondsFromGMT())
+        let baseDay: Int64 = ((1_700_006_400 + tzOffset) / 86_400) * 86_400 - tzOffset // local midnight
+        let oldHour = baseDay + 3600
+        let cutoff = baseDay + 2 * 86_400
+        let recentHour = cutoff + 3600
+
+        for (offset, val) in [(0, 10.0), (300, 20.0), (600, 30.0), (900, 40.0)] {
+            var readings = Array(repeating: Reading(), count: 6)
+            readings[0] = Reading(text: "\(val)", number: val)
+            history.record(["dev1": readings], at: Date(timeIntervalSince1970: Double(oldHour + Int64(offset))))
+        }
+        for (offset, val) in [(300, 55.0), (600, 65.0)] {
+            var readings = Array(repeating: Reading(), count: 6)
+            readings[0] = Reading(text: "\(val)", number: val)
+            history.record(["dev1": readings], at: Date(timeIntervalSince1970: Double(recentHour + Int64(offset))))
+        }
+        checkEqual(history.rowCount(), 6)
+        precondition(history.compress(before: cutoff))
+        checkEqual(history.rowCount(), 3)
+
+        let points1 = history.points(device: "dev1", metric: 0, range: .all, now: Date(timeIntervalSince1970: Double(recentHour + 3600)))
+        precondition(points1.count >= 2)
+        let firstPt = points1[0]
+        checkEqual(firstPt.count, 4)
+        precondition(abs(firstPt.average - 25.0) < 0.001)
+        precondition(abs(firstPt.minimum - 10.0) < 0.001)
+        precondition(abs(firstPt.maximum - 40.0) < 0.001)
+
+        // Second compress must be idempotent (no double-counting).
+        precondition(history.compress(before: cutoff))
+        checkEqual(history.rowCount(), 3)
+        let points2 = history.points(device: "dev1", metric: 0, range: .all, now: Date(timeIntervalSince1970: Double(recentHour + 3600)))
+        checkEqual(points2[0].count, 4)
+        precondition(abs(points2[0].average - 25.0) < 0.001)
+
+        // Oldest-first pruning deletes the compressed oldest bucket first and compacts.
+        let airPrune = history.pruneOldest(limit: 1, compact: true)
+        checkEqual(airPrune.removed, 1)
+        precondition(airPrune.compacted)
+        checkEqual(history.rowCount(), 2)
+        precondition(history.clean(before: nil, compact: true))
+        checkEqual(history.rowCount(), 0)
+
+        // 2. Traffic compression rolls up 1-min app buckets to 1-hour and CDN hosts to local-day canonical domains.
+        let appDelta = { (rx: Int64, tx: Int64) in
+            TrafficBucketDelta(networkID: "net1", appID: "com.test.app", appName: "TestApp",
+                               bundlePath: "/Applications/TestApp.app", rxBytes: rx, txBytes: tx,
+                               lanRxBytes: 0, lanTxBytes: 0, isProxy: false)
+        }
+        let hostDelta = { (host: String, rx: Int64, tx: Int64) in
+            TrafficHostDelta(networkID: "net1", appID: "com.test.app", domain: "example.com",
+                             host: host, rxBytes: rx, txBytes: tx)
+        }
+        traffic.recordBatch(appDeltas: [appDelta(100, 10)], hostDeltas: [hostDelta("cdn1.example.com", 100, 10)],
+                            at: Date(timeIntervalSince1970: Double(oldHour + 60)), sync: true)
+        traffic.recordBatch(appDeltas: [appDelta(200, 20)], hostDeltas: [hostDelta("cdn2.example.com", 200, 20)],
+                            at: Date(timeIntervalSince1970: Double(oldHour + 120)), sync: true)
+        traffic.recordBatch(appDeltas: [appDelta(300, 30)], hostDeltas: [hostDelta("cdn3.example.com", 300, 30)],
+                            at: Date(timeIntervalSince1970: Double(oldHour + 3720)), sync: true)
+        traffic.recordBatch(appDeltas: [appDelta(400, 40)], hostDeltas: [hostDelta("live.example.com", 400, 40)],
+                            at: Date(timeIntervalSince1970: Double(recentHour + 60)), sync: true)
+        traffic.recordAlert(kind: "quota", title: "Old", detail: "old", appID: "com.test.app", valueBytes: 100,
+                            at: Date(timeIntervalSince1970: Double(oldHour)))
+        traffic.recordAlert(kind: "quota", title: "New", detail: "new", appID: "com.test.app", valueBytes: 200,
+                            at: Date(timeIntervalSince1970: Double(recentHour)))
+        traffic.drain()
+
+        let beforeCounts = traffic.tableCounts()
+        checkEqual(beforeCounts.apps, 4)
+        checkEqual(beforeCounts.hosts, 4)
+        checkEqual(beforeCounts.alerts, 2)
+
+        let totalBefore = traffic.appTotal(appID: "com.test.app",
+                                           start: Date(timeIntervalSince1970: Double(baseDay)),
+                                           end: Date(timeIntervalSince1970: Double(recentHour + 3600)))
+        checkEqual(totalBefore, 1100)
+
+        precondition(traffic.compress(categories: [.trafficApps, .trafficHosts], before: cutoff))
+        let afterCounts = traffic.tableCounts()
+        // oldHour+60 and oldHour+120 collapse into 1 hour; oldHour+3720 is next hour; recentHour+60 untouched => 3 app rows
+        checkEqual(afterCounts.apps, 3)
+        // All 3 old host rows on local baseDay merge into 1 local-day canonical-domain row; recentHour untouched => 2 host rows
+        checkEqual(afterCounts.hosts, 2)
+        checkEqual(afterCounts.alerts, 2)
+
+        let totalAfter = traffic.appTotal(appID: "com.test.app",
+                                          start: Date(timeIntervalSince1970: Double(baseDay)),
+                                          end: Date(timeIntervalSince1970: Double(recentHour + 3600)))
+        checkEqual(totalAfter, 1100)
+        // Local midnight query must still include the compressed local-day host row!
+        let hostGroups = traffic.hostGroups(from: Date(timeIntervalSince1970: Double(baseDay)),
+                                            to: Date(timeIntervalSince1970: Double(recentHour + 3600)))
+        checkEqual(hostGroups.first?.totalBytes, 1100)
+
+        // Second compress is idempotent
+        precondition(traffic.compress(categories: [.trafficApps, .trafficHosts], before: cutoff))
+        let repeatCounts = traffic.tableCounts()
+        checkEqual(repeatCounts.apps, 3)
+        checkEqual(repeatCounts.hosts, 2)
+
+        // Selective category clean only touches selected table
+        precondition(traffic.clean(categories: [.trafficAlerts], before: cutoff, compact: true))
+        checkEqual(traffic.tableCounts().alerts, 1)
+        checkEqual(traffic.tableCounts().apps, 3)
+
+        // Breakdown accounting matches exact file sizes and assigns 0 bytes to 0-row categories
+        let breakdown = HistoryMaintenance.breakdown(in: dir, airRows: history.rowCount(), trafficCounts: traffic.tableCounts())
+        checkEqual(breakdown.totalBytes, HistoryMaintenance.bytes(in: dir))
+        checkEqual(breakdown.trafficTotalBytes, HistoryMaintenance.fileBytes("traffic.sqlite", in: dir))
+        let zeroAlertsBreakdown = HistoryMaintenance.breakdown(in: dir, airRows: 0, trafficCounts: (apps: 10, hosts: 10, alerts: 0))
+        checkEqual(zeroAlertsBreakdown.trafficAlertsBytes, 0)
+        checkEqual(zeroAlertsBreakdown.trafficTotalBytes, HistoryMaintenance.fileBytes("traffic.sqlite", in: dir))
+
+        // Oldest-first pruning deletes old buckets/hosts while protecting newer alerts at recentHour
+        let trafficPrune = traffic.pruneOldest(limit: 2, compact: true)
+        precondition(trafficPrune.removed >= 2 && trafficPrune.compacted)
+        checkEqual(traffic.tableCounts().alerts, 1)
+        print("PASS: storage breakdown, selective clean, lossless-aggregate compression, idempotency and oldest-first pruning")
     }
     func testSleepLease() {
         var reads = 0

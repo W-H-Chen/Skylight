@@ -85,6 +85,11 @@ struct ChangelogRelease: Identifiable {
     }
 
     static let all: [ChangelogRelease] = [
+        ChangelogRelease(version: "v3.5", date: "2026-12-16", items: [
+            ChangelogItem(tag: .improved, zh: "悬停趋势侧窗与指标详情窗改为纯毛玻璃背景，移除上下泛白渐隐与液态玻璃效果，大幅提升图表可读性。", en: "Switched the hover trend side panel and metric detail window to uniform frosted glass without top/bottom white glare or Liquid Glass distortion."),
+            ChangelogItem(tag: .improved, zh: "重做折线图鼠标悬停详情卡：改为紧随数据点浮动的清晰卡片，更大字号展示数值、时间以及聚合区间的最低/最高值与采样数，不再遮挡顶部范围切换栏。", en: "Redesigned chart hover details into a larger point-tracking floating card showing value, timestamp, and aggregated min/max/sample count without overlapping the range switcher."),
+            ChangelogItem(tag: .added, zh: "新增「历史存储」管理中心（设置 → 其他）：提供分类环形图与记录统计，支持按分类勾选与时间范围清理（7天/30天/90天/1年/全部）、按时间范围汇总压缩（1周/1月/3月/半年/1年，附压缩原理说明），以及 100 MB～1 GB / 无限制分段上限滑块（超限时自动从最早数据开始清理）。", en: "Added the History Storage manager (Settings → Other) with a category donut chart, selectable time-range cleanup (7D/30D/90D/1Y/All), lossless-aggregate compression (1W/1M/3M/6M/1Y with method explanation), and a stepped max storage slider (100 MB–1 GB / No Limit) that automatically prunes oldest records first.")
+        ]),
         ChangelogRelease(version: "v3.4.4", date: "2026-12-16", items: [
             ChangelogItem(tag: .fixed, zh: "修复观看 Safari 等浏览器网页视频时仍触发空闲调暗的问题：全面识别 Safari/WebKit、Firefox、Chromium 及主流视频播放器的防熄屏声明，同时继续排除纯音频与暂停状态。", en: "Fixed Safari and browser web video still triggering idle dimming by recognizing WebKit, Firefox, Chromium, AVFoundation, and major video player display-sleep assertions while excluding pure audio and paused states."),
             ChangelogItem(tag: .fixed, zh: "修复「系统默认」开盖期间阻止系统按时关屏的逻辑冲突，并补充关屏后锁屏策略遵循 macOS「锁定屏幕」设置的提示说明。", en: "Fixed System mode blocking macOS display-off delay while open and added a caption explaining that display-off locking follows macOS Lock Screen settings.")

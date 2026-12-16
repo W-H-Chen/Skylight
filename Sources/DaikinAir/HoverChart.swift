@@ -127,16 +127,8 @@ struct AreaGradientTrendChart: View {
 
             if interactive, let focused = hoverState.focus {
                 RuleMark(x: .value("时间", focused.id))
-                    .foregroundStyle(accent.opacity(0.38))
-                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                    .annotation(position: .top, spacing: 4) {
-                        Text(focused.id.formatted(date: .numeric, time: .shortened) + " · " + formatValue(focused.average))
-                            .font(.system(size: 10, weight: .medium).monospacedDigit())
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3.5)
-                            .background(.regularMaterial, in: Capsule())
-                            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-                    }
+                    .foregroundStyle(accent.opacity(0.48))
+                    .lineStyle(StrokeStyle(lineWidth: 1.25, dash: [3, 3]))
             }
 
             if let tip = activePoint {
@@ -198,27 +190,139 @@ struct AreaGradientTrendChart: View {
         .chartOverlay { proxy in
             if interactive {
                 GeometryReader { geometry in
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                let x = location.x - geometry[proxy.plotAreaFrame].minX
-                                guard let time: Date = proxy.value(atX: x) else { return }
-                                let nearest = nearestPoint(to: time)
-                                if hoverState.focus?.id != nearest?.id {
-                                    hoverState.focus = nearest
-                                }
-                            case .ended:
-                                if hoverState.focus != nil {
-                                    hoverState.focus = nil
+                    let plotFrame = geometry[proxy.plotAreaFrame]
+                    ZStack(alignment: .topLeading) {
+                        Rectangle().fill(.clear).contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let location):
+                                    let x = location.x - plotFrame.minX
+                                    guard let time: Date = proxy.value(atX: x) else { return }
+                                    let nearest = nearestPoint(to: time)
+                                    if hoverState.focus?.id != nearest?.id {
+                                        hoverState.focus = nearest
+                                    }
+                                case .ended:
+                                    if hoverState.focus != nil {
+                                        hoverState.focus = nil
+                                    }
                                 }
                             }
+
+                        if let focused = hoverState.focus,
+                           let px = proxy.position(forX: focused.id),
+                           let py = proxy.position(forY: focused.average) {
+                            let isWide = plotFrame.width >= 380
+                            let hasDetails = focused.count > 1
+                            let cardW: CGFloat = hasDetails ? (isWide ? 208 : 178) : (isWide ? 172 : 150)
+                            let cardH: CGFloat = hasDetails ? (isWide ? 76 : 66) : (isWide ? 56 : 50)
+                            let anchorX = plotFrame.minX + px
+                            let anchorY = plotFrame.minY + py
+                            let gap: CGFloat = 14
+                            let canPlaceRight = anchorX + gap + cardW <= plotFrame.maxX - 4
+                            let canPlaceLeft = anchorX - gap - cardW >= plotFrame.minX + 4
+                            let pos: CGPoint = {
+                                if canPlaceRight {
+                                    let x = anchorX + gap + cardW / 2
+                                    let y = min(max(plotFrame.minY + cardH / 2 + 4, anchorY - 8), plotFrame.maxY - cardH / 2 - 4)
+                                    return CGPoint(x: x, y: y)
+                                } else if canPlaceLeft {
+                                    let x = anchorX - gap - cardW / 2
+                                    let y = min(max(plotFrame.minY + cardH / 2 + 4, anchorY - 8), plotFrame.maxY - cardH / 2 - 4)
+                                    return CGPoint(x: x, y: y)
+                                } else {
+                                    let x = min(max(plotFrame.minX + cardW / 2 + 4, anchorX), plotFrame.maxX - cardW / 2 - 4)
+                                    let aboveY = anchorY - cardH / 2 - 14
+                                    let belowY = anchorY + cardH / 2 + 14
+                                    let y = aboveY >= plotFrame.minY + cardH / 2 + 4
+                                        ? aboveY
+                                        : min(plotFrame.maxY - cardH / 2 - 4, belowY)
+                                    return CGPoint(x: x, y: y)
+                                }
+                            }()
+
+                            hoverCallout(for: focused, wide: isWide)
+                                .frame(width: cardW)
+                                .position(x: pos.x, y: pos.y)
+                                .allowsHitTesting(false)
                         }
+                    }
                 }
             }
         }
         .onChange(of: metricIndex) { _ in hoverState.focus = nil }
         .onChange(of: range) { _ in hoverState.focus = nil }
+        .onChange(of: points.count) { _ in hoverState.focus = nil }
+        .onChange(of: points.last?.id) { _ in
+            if let focused = hoverState.focus, !points.contains(where: { $0.id == focused.id }) {
+                hoverState.focus = nil
+            }
+        }
+    }
+
+    private func hoverCallout(for point: HistoryPoint, wide: Bool) -> some View {
+        let toneColor = metricToneColor(index: metricIndex, value: point.average) ?? accent
+        let timeString: String = {
+            switch range {
+            case .day:
+                return point.id.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+            case .week, .month:
+                return point.id.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+            case .halfYear, .all:
+                return point.id.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).hour().minute())
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Circle()
+                    .fill(toneColor)
+                    .frame(width: 7, height: 7)
+                Text(formatValue(point.average))
+                    .font(.system(size: wide ? 16 : 14, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            Text(timeString)
+                .font(.system(size: wide ? 12 : 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+            if point.count > 1 {
+                HStack(spacing: 5) {
+                    Text(L10n.t("低 ", "L ") + formatNumberOnly(point.minimum))
+                    Text("·")
+                    Text(L10n.t("高 ", "H ") + formatNumberOnly(point.maximum))
+                    Text("·")
+                    Text(L10n.t("\(point.count)次", "\(point.count)×"))
+                }
+                .font(.system(size: wide ? 11 : 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor).opacity(0.55))
+                )
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
+        )
+        .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 3)
+    }
+
+    private func formatNumberOnly(_ value: Double) -> String {
+        String(format: metricIndex == 3 || metricIndex == 4 ? "%.1f" : "%.0f", value)
     }
 
     private func nearestPoint(to time: Date) -> HistoryPoint? {
@@ -394,15 +498,21 @@ final class HoverChartController: ObservableObject {
             panel = newPanel
         }
         if panel?.contentView == nil {
-            panel?.contentView = NSHostingView(
+            let hosting = NSHostingView(
                 rootView: HoverMetricSideView(meter: meter, model: model) { [weak self] hovering in
                     self?.panelHoverChanged(hovering)
                 }
             )
+            hosting.wantsLayer = true
+            hosting.layer?.cornerRadius = 18
+            hosting.layer?.cornerCurve = .continuous
+            hosting.layer?.masksToBounds = true
+            panel?.contentView = hosting
         }
         panel?.appearance = meter.menuTheme.nsAppearance
         panel?.level = anchor.level
         panel?.setFrame(targetFrame, display: true)
+        panel?.invalidateShadow()
         panel?.orderFrontRegardless()
     }
 }
@@ -497,8 +607,16 @@ private struct HoverMetricSideView: View {
         }
         .padding(16)
         .frame(width: 356, height: 342)
-        .glassCardSurface(cornerRadius: 18)
-        .overlay { WindowEdges(top: 18, bottom: 18) }
+        .background {
+            ZStack {
+                PanelBackdrop()
+                Color(nsColor: .windowBackgroundColor).opacity(0.46)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .onHover { hovering in
             onHoverChanged(hovering)

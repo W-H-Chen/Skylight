@@ -5,6 +5,26 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 
 ---
 
+## [v3.5] - 2026-12-16
+
+- 悬停趋势侧窗与指标详情窗改用纯毛玻璃材质，移除上下泛白渐隐与液态玻璃反光，显著提升图表与数值在浅色/深色壁纸下的可读性。
+- 优化折线图鼠标悬停详情卡片：取消原本停靠顶部且字号偏小、易与时间切换栏重叠的小胶囊提示，改为紧随当前悬停数据点的浮层详情卡（自动左右避让防裁切），更大字号展示当前数值、完整时间以及聚合区间的最低/最高值与采样数。
+- 设置 → 其他中的「空气与流量历史」全面升级为「历史存储」管理中心（借鉴 Telegram 存储管理交互）：
+  - 分类环形图与磁盘占比条：直观展示总占用、本机磁盘占比，以及「空气质量历史」「流量应用统计」「流量站点与域名」「流量提醒记录」4 项分类体积、比例与记录条数，支持按分类勾选操作。
+  - 按时间范围清理：可选 `7 天前 / 30 天前 / 90 天前 / 1 年前 / 全部数据`，仅清理已勾选分类并立即执行 `VACUUM` + WAL 截断回收空间。
+  - 无损汇总压缩数据：可选 `1 周前 / 1 个月前 / 3 个月前 / 半年前 / 1 年前`；界面附小字详细说明压缩方式（空气质量 5 分钟明细按 1 小时汇总并精确保留加权均值/最低/最高/采样数，流量 1 分钟应用统计按 1 小时汇总，零散 CDN 站点按主域名按天合并，随后回收数据库空间）。
+  - 最大存储上限分段滑块：支持 `100 MB / 256 MB / 512 MB / 1 GB / 无限制`；超出上限时自动从最早的历史记录开始分批清理并压缩至上限的 85% 以下，兼容迁移旧版自动清理开关。
+
+- Switched the hover trend side panel and metric detail window to uniform frosted glass without Liquid Glass glare or top/bottom white fade edges for much better readability.
+- Redesigned chart hover tooltips: replaced the small top-anchored capsule (which sat far from the hovered point and overlapped the range switcher) with a larger, point-tracking floating detail card that auto-clamps inside plot bounds and displays prominent value, timestamp, and min/max/sample count for aggregated buckets.
+- Upgraded "Air and traffic history" in Settings → Other to a dedicated **History Storage** manager (inspired by Telegram Storage Usage):
+  - Donut chart & disk usage bar with selectable categories (*Air Quality History*, *Traffic App Usage*, *Traffic Sites & Hosts*, *Traffic Alerts*), showing size, percentage, and record counts.
+  - Time-range cleanup (`7D / 30D / 90D / 1Y / All Data`) for selected categories with immediate `VACUUM` + WAL truncation.
+  - Lossless-aggregate history compression (`1W / 1M / 3M / 6M / 1Y`) with an inline caption explaining the exact rollup method (air 5m→1h keeping exact weighted avg/min/max/count; traffic 1m→1h; CDN hosts merged daily by canonical domain; followed by `VACUUM`).
+  - Stepped Maximum Storage Size slider (`100 MB / 256 MB / 512 MB / 1 GB / No Limit`) that automatically prunes starting from the oldest records down to 85% of the limit when exceeded, migrating legacy auto-cleanup settings seamlessly.
+
+---
+
 ## [v3.4.4] - 2026-12-16
 
 - 修复观看 Safari 网页视频时仍触发空闲调暗的问题：扩展 `IOPMCopyAssertionsByProcess` 视频防熄屏检测，准确识别 Safari / WebKit（`WebKit Media Playback`、`HTMLMediaElement`）、Firefox、Chromium 系浏览器、AVFoundation / CoreMedia 及主流视频播放器的 `PreventUserIdleDisplaySleep` 声明，同时继续排除纯音频、暂停状态和常醒工具本身。

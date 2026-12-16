@@ -19,10 +19,11 @@ struct WindowGrip: NSViewRepresentable {
 // Borderless panels can be inactive when the first drag arrives. Route the empty
 // title region directly, leaving the trailing close control and chart interactive.
 final class DetailPanel: NSPanel {
+    var dragTrailingInset: CGFloat = 62
     override var canBecomeKey: Bool { true }
     override func sendEvent(_ event: NSEvent) {
         let point = event.locationInWindow
-        if event.type == .leftMouseDown, point.y > frame.height - 60, point.x < frame.width - 62 {
+        if event.type == .leftMouseDown, point.y > frame.height - 60, point.x < frame.width - dragTrailingInset {
             performDrag(with: event)
             return
         }
@@ -32,7 +33,7 @@ final class DetailPanel: NSPanel {
 
 @MainActor
 final class AuxiliaryWindows: NSObject, NSWindowDelegate {
-    enum Kind { case quota, alerts, clear, metric }
+    enum Kind { case quota, alerts, clear, metric, storage }
     static let shared = AuxiliaryWindows()
     private var panels: [Kind: NSPanel] = [:]
 
@@ -54,13 +55,17 @@ final class AuxiliaryWindows: NSObject, NSWindowDelegate {
 
     func present<V: View>(_ kind: Kind, title: String, @ViewBuilder content: () -> V) {
         let parent = NSApp.keyWindow
+        let borderless = (kind == .metric || kind == .storage)
         let view = NSHostingView(rootView: content().overlay {
-            if kind != .metric { WindowEdges(top: 14, bottom: 16) }
+            if !borderless { WindowEdges(top: 14, bottom: 16) }
         })
-        let panel = panels[kind] ?? (kind == .metric
+        let panel = panels[kind] ?? (borderless
             ? DetailPanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
             : NSPanel(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false))
-        if kind == .metric {
+        if let detailPanel = panel as? DetailPanel {
+            detailPanel.dragTrailingInset = (kind == .storage ? 92 : 62)
+        }
+        if borderless {
             view.wantsLayer = true
             view.layer?.cornerRadius = 20
             view.layer?.cornerCurve = .continuous
