@@ -97,6 +97,16 @@ Check live upload and download speeds in **Traffic**. If your connection slows d
 
 <p align="center"><img src="docs/demos/en-traffic.png" width="580" alt="The menu bar Traffic panel shows current Wi-Fi download and upload speeds and a live graph." /></p>
 
+## Keep just the tabs you use
+
+If you mainly follow AI tasks and keep your Mac awake, you can show just **Quota** and **Awake**, with **Quota** first.
+
+<p align="center"><img src="docs/demos/en-tabs.png" width="520" alt="Top Tabs with Quota first and Awake second. Air and Traffic are hidden. Each tab has a drag handle and a visibility switch." /></p>
+
+Choose your tabs at the end of the tour, or go to **Settings → Other → Top Tabs** anytime. Use the switches to hide or show tabs. Drag the double-line handle (=) up or down to reorder them. Keep at least one tab visible, or click **Reset** to restore the default layout.
+
+Hiding a tab leaves monitoring and background refresh running as configured. To turn a feature off, use the controls on its tab.
+
 <details>
 <summary>Photos and window screenshots, including earlier versions with Chinese labels</summary>
 
@@ -118,14 +128,6 @@ Requires **macOS 13 or later**. The universal build runs on Apple silicon and In
 1. Get the Universal ZIP from [GitHub Releases](https://github.com/W-H-Chen/Skylight/releases/latest). You can verify it against the SHA-256 checksum on the release page. Version 4.0 is ad hoc signed and has not been notarized by Apple.
 2. Quit any previous version, unzip the archive and drag Skylight into Applications. Open the app.
 3. Try the interactive tour on first launch. Replay it anytime in **Settings → About → Getting Started**.
-
-### Keep just the tabs you use
-
-If you mainly follow AI tasks and keep your Mac awake, you can show just **Quota** and **Awake**, with **Quota** first.
-
-Choose your tabs at the end of the tour, or go to **Settings → Other → Top Tabs** anytime. Use the switches to hide or show tabs. Drag the double-line handle (=) up or down to reorder them. Keep at least one tab visible, or click **Reset** to restore the default layout.
-
-Hiding a tab leaves monitoring and background refresh running as configured. To turn a feature off, use the controls on its tab.
 
 <details>
 <summary>Data and permissions</summary>
