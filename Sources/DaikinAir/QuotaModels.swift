@@ -2,35 +2,25 @@ import Foundation
 import CoreFoundation
 
 enum QuotaProvider: String, CaseIterable, Identifiable, Sendable {
-    case codex, antigravity, claude, gemini, copilot, cursor
+    case codex, antigravity
 
     var id: Self { self }
-    var usesCodexBar: Bool { self != .codex && self != .antigravity }
     var title: String {
         switch self {
         case .codex: return "Codex"
         case .antigravity: return "Antigravity"
-        case .claude: return "Claude"
-        case .gemini: return "Gemini"
-        case .copilot: return "GitHub Copilot"
-        case .cursor: return "Cursor"
         }
     }
     var source: String {
         switch self {
         case .codex: return "Codex App Server"
         case .antigravity: return "Antigravity CLI"
-        default: return "CodexBar"
         }
     }
     var symbol: String {
         switch self {
         case .codex: return "terminal"
         case .antigravity: return "triangle"
-        case .claude: return "sun.max"
-        case .gemini: return "sparkles"
-        case .copilot: return "chevron.left.forwardslash.chevron.right"
-        case .cursor: return "cursorarrow"
         }
     }
 }
@@ -153,18 +143,18 @@ enum QuotaDecoder {
         return text == text.lowercased() ? text.capitalized : text
     }
 
-    private static func window(_ bucket: Object, fallback: Any? = nil) -> QuotaWindow? {
+    private static func window(_ bucket: Object) -> QuotaWindow? {
         guard bucket["usageKnown"] as? Bool != false,
               let used = number(bucket["usedPercent"]), (0...100).contains(used) else { return nil }
         let minutes = integer(bucket["windowDurationMins"] ?? bucket["windowMinutes"])
-        return QuotaWindow(minutes: minutes == 0 ? nil : minutes, label: label(bucket["name"]) ?? label(fallback),
+        return QuotaWindow(minutes: minutes == 0 ? nil : minutes, label: label(bucket["name"]),
                            remaining: 100 - used, resetsAt: time(bucket["resetsAt"]))
     }
 
-    private static func windows(_ object: Object, labels: Object = [:]) -> [QuotaWindow] {
+    private static func windows(_ object: Object) -> [QuotaWindow] {
         ["primary", "secondary", "tertiary"].compactMap { key in
             guard let bucket = object[key] as? Object else { return nil }
-            return window(bucket, fallback: labels[key])
+            return window(bucket)
         }.sorted { ($0.minutes ?? Int.max) < ($1.minutes ?? Int.max) }
     }
 
@@ -245,40 +235,5 @@ enum QuotaDecoder {
         else { minutes = nil }
         return QuotaWindow(minutes: minutes, label: name, remaining: percent, count: count,
                            resetsAt: time(bucket["reset_time"] ?? bucket["resetTime"]))
-    }
-
-    static func codexBar(_ json: Any, provider: QuotaProvider, now: Date) throws -> QuotaSnapshot {
-        let rows = json as? [Object] ?? (json as? Object).map { [$0] } ?? []
-        guard provider.usesCodexBar, let row = rows.first(where: { $0["provider"] as? String == provider.rawValue }),
-              row["error"] == nil || row["error"] is NSNull, let usage = row["usage"] as? Object else {
-            throw QuotaFailure.unavailable
-        }
-        let identity = usage["identity"] as? Object
-        let tier = plan(usage["loginMethod"] ?? identity?["loginMethod"])
-        let list = windows(usage, labels: row["rateWindowLabels"] as? Object ?? [:])
-        var groups = [QuotaGroup]()
-        var ordinary = [QuotaWindow]()
-        for limit in list {
-            // Some plans have both an overall weekly limit and another weekly limit
-            // for a single model. Preserve the provider's distinction on both surfaces.
-            if let minutes = limit.minutes, let name = limit.label,
-               ordinary.contains(where: { $0.minutes == minutes }) {
-                groups.append(QuotaGroup(name: name, windows: [limit]))
-            } else {
-                ordinary.append(limit)
-            }
-        }
-        if !ordinary.isEmpty { groups.insert(QuotaGroup(name: nil, windows: ordinary), at: 0) }
-        for extra in (usage["extraRateWindows"] as? [Object] ?? []).prefix(16) {
-            guard extra["usageKnown"] as? Bool != false, let bucket = extra["window"] as? Object,
-                  let name = label(extra["title"]), let limit = window(bucket) else { continue }
-            let group = QuotaGroup(name: name, windows: [limit])
-            if !groups.contains(group) { groups.append(group) }
-        }
-        guard !groups.isEmpty else { throw QuotaFailure.unavailable }
-        let measured = time(usage["updatedAt"]) ?? now
-        let cached = integer(row["ageSeconds"]).map { now.addingTimeInterval(-Double($0)) }
-        return QuotaSnapshot(provider: provider, plan: tier, groups: groups,
-                             updatedAt: cached.map { min($0, measured) } ?? measured)
     }
 }

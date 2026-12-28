@@ -2,37 +2,68 @@ import SwiftUI
 
 struct NotchAirStatus: View {
     @ObservedObject var monitor: QuotaMonitor
-    let title: String
-    let color: Color
-    let canSwitch: Bool
+    let aiFirst: Bool
     let select: () -> Void
 
     var body: some View {
-        if canSwitch {
-            let count = monitor.activity?.tasks.count ?? 0
-            let tint = count > 0 ? Color.mint : color
-            Button(action: select) {
-                HStack(spacing: 2) {
-                    Text(count > 0 ? "AI · \(count)" : title)
-                        .font(.system(size: 9, weight: .semibold))
-                        .lineLimit(1).minimumScaleFactor(0.7)
-                    Image(systemName: "chevron.right").font(.system(size: 7, weight: .bold))
-                }
-                .foregroundStyle(tint)
-                .padding(.horizontal, 5).padding(.vertical, 3)
-                .background(tint.opacity(0.15), in: Capsule())
-                .frame(minHeight: 24).contentShape(Rectangle())
+        NotchAIButton(count: monitor.activity?.tasks.count ?? 0, aiFirst: aiFirst, select: select)
+    }
+}
+
+struct NotchAIButton: View {
+    let count: Int
+    let aiFirst: Bool
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            HStack(spacing: 3) {
+                if aiFirst { Image(systemName: "chevron.left").font(.system(size: 8, weight: .bold)) }
+                Text(verbatim: count > 0 ? "AI · \(count)" : "AI").monospacedDigit()
+                if !aiFirst { Image(systemName: "chevron.right").font(.system(size: 8, weight: .bold)) }
             }
-            .buttonStyle(.plain)
-            .help(L10n.t("\(title) · 点按或双指左滑查看 AI 额度和活动",
-                         "\(title) · Click or swipe left to see AI quotas and activity"))
-            .accessibilityLabel(L10n.t("AI 额度，\(count) 个任务", count == 1 ? "AI quota, 1 task" : "AI quota, \(count) tasks"))
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(.mint)
+            .lineLimit(1).minimumScaleFactor(0.76)
+            .padding(.horizontal, 6).padding(.vertical, 3)
+            .background(.mint.opacity(0.15), in: Capsule())
+            .frame(minHeight: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(aiFirst ? L10n.t("点按或双指右滑查看 AI", "Click or swipe right for AI")
+                      : L10n.t("点按或双指左滑查看 AI", "Click or swipe left for AI"))
+        .accessibilityLabel(L10n.t("AI 额度，\(count) 个任务", count == 1 ? "AI quota, 1 task" : "AI quota, \(count) tasks"))
+    }
+}
+
+// The fade sits in the gap after row three, including at the end of the list.
+private struct TaskScrollEdge: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage("edgeMaskStrength") private var strength = 0.56
+
+    func body(content: Content) -> some View {
+        let height = NotchGeometry.taskFadeHeight
+        if reduceTransparency || strength <= 0 {
+            content
         } else {
-            Text(title)
-                .font(.system(size: 9, weight: .semibold)).foregroundStyle(color)
-                .lineLimit(1).minimumScaleFactor(0.7)
-                .padding(.horizontal, 7).padding(.vertical, 3)
-                .background(color.opacity(0.15), in: Capsule())
+            content
+                .overlay(alignment: .bottom) {
+                    // Reuse the window blur without painting a rectangular
+                    // window-background tint over the rounded notch.
+                    MaskedBackdropBlurView(isTop: false)
+                        .frame(height: height)
+                        .opacity(min(1, strength))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.white
+                        LinearGradient(colors: [.white, .white.opacity(0.35), .clear],
+                                       startPoint: .top, endPoint: .bottom)
+                            .frame(height: height)
+                    }
+                }
         }
     }
 }
@@ -42,10 +73,10 @@ struct NotchQuotaView: View {
     let geometry: NotchGeometry
     @ObservedObject var presentation: NotchPresentation
     let canOpenQuota: Bool
+    let aiFirst: Bool
 
     @MainActor private final class Selection: ObservableObject {
         @Published var chosen: SliceID?
-        @Published var taskPage = 0
     }
 
     @StateObject private var selection = Selection()
@@ -80,45 +111,55 @@ struct NotchQuotaView: View {
     }
 
     var body: some View {
-        let tasks = monitor.activity?.tasks ?? []
+        let tasks = monitor.dashboardActivity?.tasks ?? []
         let options = slices
         VStack(spacing: 0) {
-            shoulders(tasks.count)
-            VStack(alignment: .leading, spacing: 9) {
+            NotchTaskShoulders(geometry: geometry, count: monitor.activity?.tasks.count ?? 0, aiFirst: aiFirst,
+                               idle: monitor.activityEnabled && monitor.activity == .ready([]),
+                               selectAir: { presentation.switchPage?(.air) })
+            VStack(alignment: .leading, spacing: NotchGeometry.sectionSpacing(hasQuota: !options.isEmpty)) {
                 if !options.isEmpty {
                     let index = options.firstIndex { $0.id == selection.chosen } ?? 0
                     quota(options[index], position: index, options: options)
                 } else {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(L10n.t("AI 额度", "AI quota")).font(.headline)
-                            Spacer()
-                            openButton
+                    HStack(spacing: 6) {
+                        Label(L10n.t("AI 额度未开启", "AI quota is off"), systemImage: AppTab.quota.symbol)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 2)
+                        if canOpenQuota {
+                            Button { presentation.openQuota?() } label: {
+                                HStack(spacing: 4) {
+                                    Text(L10n.t("去设置", "Set up"))
+                                    Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .semibold))
+                                }
+                                .foregroundStyle(.mint)
+                                .frame(height: NotchGeometry.hintHeight).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.t("打开额度窗口，选择要连接的订阅", "Open Quota to connect a subscription"))
+                        } else {
+                            Text(L10n.t("在设置中显示「额度」标签", "Show the Quota tab in Settings")).foregroundStyle(.secondary)
                         }
-                        Text(canOpenQuota ? L10n.t("在「额度」里连接订阅", "Connect a subscription in Quota")
-                             : L10n.t("在设置中显示「额度」标签来连接订阅", "Show the Quota tab in Settings to connect"))
-                            .font(.callout).foregroundStyle(.secondary).lineLimit(1)
                     }
-                    .frame(height: 55)
+                    .lineLimit(1).font(.system(size: 11, weight: .medium))
+                    .frame(height: NotchGeometry.hintHeight)
                 }
                 Rectangle().fill(Color.white.opacity(0.14)).frame(height: 1)
-                if tasks.isEmpty {
-                    Text(monitor.activityEnabled ? activityMessage(monitor.activity) :
+                if presentation.layout?.page == .air || !presentation.showReadings {
+                    Color.clear.frame(height: 22).transition(.identity)
+                } else if tasks.isEmpty {
+                    Text(monitor.activityEnabled ? activityMessage(monitor.dashboardActivity) :
                             L10n.t("本机任务显示已关闭", "Local activity is off"))
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
                         .frame(height: 22)
                 } else {
-                    let page = selection.taskPage % ((tasks.count + 1) / 2)
-                    VStack(spacing: 8) {
-                        ForEach(tasks.dropFirst(page * 2).prefix(2)) { task in
-                            QuotaTaskRow(task: task, number: (tasks.firstIndex(of: task) ?? 0) + 1,
-                                         compact: true, visible: presentation.showReadings)
-                                .frame(height: 34, alignment: .top)
-                        }
-                    }
+                    taskList(tasks)
+                        .padding(.horizontal, -NotchGeometry.taskSidePadding)
+                        .padding(.top, -NotchGeometry.taskTopPadding)
+                        .transition(.identity)
                 }
             }
-            .padding(.horizontal, geometry.style == .liquid ? 32 : 27)
+            .padding(.horizontal, geometry.contentInset)
             .padding(.top, 3)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -128,56 +169,106 @@ struct NotchQuotaView: View {
         .onChange(of: monitor.targets) { targets in
             if let chosen = selection.chosen, !targets.contains(chosen.target) { selection.chosen = nil }
         }
-        .onChange(of: tasks.map(\.id)) { _ in selection.taskPage = 0 }
     }
 
-    private func shoulders(_ count: Int) -> some View {
+    @ViewBuilder private func taskList(_ tasks: [CodexActivity]) -> some View {
+        let rows = ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+            QuotaTaskRow(task: task, number: index + 1, notchRadius: geometry.taskCornerRadius,
+                         visible: presentation.showReadings)
+        }
+        if tasks.count > NotchGeometry.maxVisibleTasks {
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: NotchGeometry.taskGap) { rows }
+                    .padding(.bottom, NotchGeometry.taskFadeHeight)
+            }
+            .frame(height: NotchGeometry.scrollHeight)
+            .modifier(TaskScrollEdge())
+            .accessibilityLabel(L10n.t("Codex 任务列表", "Codex tasks"))
+        } else {
+            VStack(alignment: .leading, spacing: NotchGeometry.taskGap) { rows }
+        }
+    }
+
+    private func quota(_ slice: Slice, position: Int, options: [Slice]) -> some View {
+        NotchQuotaHeader(provider: slice.provider, state: slice.state, alias: monitor.alias(slice.id.target),
+                         group: slice.group, windows: slice.windows, now: Date(), position: position,
+                         total: options.count, next: { selection.chosen = options[(position + 1) % options.count].id },
+                         openQuota: canOpenQuota ? { presentation.openQuota?() } : nil)
+    }
+}
+
+// These views have no account or session access. The guide supplies sample values.
+struct NotchTaskShoulders: View {
+    let geometry: NotchGeometry
+    let count: Int
+    let aiFirst: Bool
+    let idle: Bool
+    let selectAir: () -> Void
+
+    var body: some View {
         HStack(spacing: 0) {
-            Button { presentation.switchPage?(.air) } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left").font(.system(size: 9, weight: .bold))
-                    Image(systemName: "wind")
-                    Text(AppTab.air.title)
-                }
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(.white.opacity(0.09), in: Capsule())
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(L10n.t("返回空气页，也可双指右滑", "Return to Air or swipe right"))
-            .frame(maxWidth: .infinity)
+            if aiFirst { taskCount(count) } else { airButton }
             Color.clear.frame(width: geometry.cutout.width)
-            Group {
-                if count > 2 {
-                    Button {
-                        selection.taskPage = (selection.taskPage + 1) % ((count + 1) / 2)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(L10n.t("\(count) 个任务", "\(count) tasks"))
-                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold))
-                        }
-                        .padding(.horizontal, 7).padding(.vertical, 4)
-                        .background(.mint.opacity(0.13), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.t("下一组任务", "Next tasks"))
-                } else if count > 0 {
-                    Text(L10n.t("\(count) 个任务", count == 1 ? "1 task" : "\(count) tasks"))
-                } else {
-                    Text(monitor.activityEnabled && monitor.activity == .ready([]) ? L10n.t("空闲", "Idle") : "AI")
-                }
-            }
-            .foregroundStyle(count > 0 ? .mint : Color.white.opacity(0.62))
-            .lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity)
+            if aiFirst { airButton } else { taskCount(count) }
         }
         .font(.system(size: 11, weight: .semibold))
         .padding(.horizontal, NotchGeometry.shoulder + 4)
         .frame(height: geometry.cutout.height)
     }
 
+    private var airButton: some View {
+        Button(action: selectAir) {
+            HStack(spacing: 4) {
+                if !aiFirst { Image(systemName: "chevron.left").font(.system(size: 9, weight: .bold)) }
+                Image(systemName: "wind")
+                Text(AppTab.air.title)
+                if aiFirst { Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)) }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(.white.opacity(0.09), in: Capsule())
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(aiFirst ? L10n.t("点按或双指左滑查看空气", "Click or swipe left for Air")
+                      : L10n.t("点按或双指右滑查看空气", "Click or swipe right for Air"))
+        .frame(maxWidth: .infinity)
+    }
+
+    private func taskCount(_ count: Int) -> some View {
+        Group {
+            if count > NotchGeometry.maxVisibleTasks {
+                HStack(spacing: 4) {
+                    Text(L10n.t("\(count) 个任务", "\(count) tasks"))
+                    Image(systemName: "arrow.up.arrow.down").font(.system(size: 9, weight: .medium))
+                }
+                .help(L10n.t("在任务列表内上下滚动查看更多", "Scroll up or down in the task list"))
+            } else if count > 0 {
+                Text(L10n.t("\(count) 个任务", count == 1 ? "1 task" : "\(count) tasks"))
+            } else {
+                Text(idle ? L10n.t("空闲", "Idle") : "AI")
+            }
+        }
+        .foregroundStyle(count > 0 ? .mint : Color.white.opacity(0.62))
+        .lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity)
+    }
+
+}
+
+struct NotchQuotaHeader: View {
+    let provider: QuotaProvider
+    let state: ProviderState
+    let alias: String?
+    let group: String?
+    let windows: [QuotaWindow]
+    let now: Date
+    let position: Int
+    let total: Int
+    let next: () -> Void
+    let openQuota: (() -> Void)?
+
     @ViewBuilder private var openButton: some View {
-        if canOpenQuota {
-            Button { presentation.openQuota?() } label: {
+        if let openQuota {
+            Button(action: openQuota) {
                 Image(systemName: "arrow.up.right.square").frame(width: 22, height: 21)
                     .contentShape(Rectangle())
             }
@@ -188,24 +279,21 @@ struct NotchQuotaView: View {
         }
     }
 
-    private func quota(_ slice: Slice, position: Int, options: [Slice]) -> some View {
-        let now = Date()
-        let total = options.count
-        let alias = monitor.alias(slice.id.target)
-        let snapshot = slice.state.snapshot
+    var body: some View {
+        let snapshot = state.snapshot
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button {
-                    selection.chosen = options[(position + 1) % total].id
+                    next()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: slice.provider.symbol).foregroundStyle(slice.provider.tint)
-                        Text(slice.provider.title).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                        Image(systemName: provider.symbol).foregroundStyle(provider.tint)
+                        Text(provider.title).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
                         if let alias {
                             Text(verbatim: alias).font(.callout.weight(.semibold)).lineLimit(1)
                                 .truncationMode(.middle).layoutPriority(0.8)
                         }
-                        if let label = slice.group ?? snapshot?.plan {
+                        if let label = group ?? snapshot?.plan {
                             Text(verbatim: label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         if total > 1 {
@@ -216,20 +304,20 @@ struct NotchQuotaView: View {
                     .frame(height: 21).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).allowsHitTesting(total > 1)
-                .help(total > 1 ? L10n.t("切换账号、订阅或模型组", "Next account, subscription or model group") : slice.provider.title)
+                .help(total > 1 ? L10n.t("切换账号、订阅或模型组", "Next account, subscription or model group") : provider.title)
                 Spacer(minLength: 0)
-                if let last = slice.state.updatedAt {
+                if let last = state.updatedAt {
                     Text(QuotaText.lastUpdate(last, now: now))
                         .font(.system(size: 10, weight: .medium)).monospacedDigit()
                         .foregroundStyle(.secondary).lineLimit(1).fixedSize()
                         .help(L10n.t("上次成功更新", "Last successful update") + " · " + QuotaClock.absolute(last))
                 }
-                if let notice = slice.state.notice, now.timeIntervalSince(notice.measuredAt) < 600,
+                if let notice = state.notice, now.timeIntervalSince(notice.measuredAt) < 600,
                    !notice.window.isDue(at: now) {
                     Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
                         .help(notice.text(at: now))
                 }
-                if slice.state.running {
+                if state.running {
                     Text(L10n.t("刷新中", "Refreshing")).font(.caption).foregroundStyle(.secondary)
                 } else if snapshot?.isStale(at: now) == true {
                     Text(L10n.t("数据较旧", "Stale")).font(.caption).foregroundStyle(.orange)
@@ -243,20 +331,20 @@ struct NotchQuotaView: View {
                 openButton
             }
             .font(.system(size: 13))
-            if slice.windows.isEmpty {
-                Text(slice.state.running || (snapshot == nil && slice.state.error == nil) ? L10n.t("正在查询…", "Checking quota…") :
-                        slice.state.error?.title(slice.provider) ?? L10n.t("服务未提供周期用量", "No usage windows reported"))
+            if windows.isEmpty {
+                Text(state.running || (snapshot == nil && state.error == nil) ? L10n.t("正在查询…", "Checking quota…") :
+                        state.error?.title(provider) ?? L10n.t("服务未提供周期用量", "No usage windows reported"))
                     .foregroundStyle(.secondary).lineLimit(1).font(.callout).frame(height: 28)
             } else {
                 HStack(spacing: 18) {
-                    ForEach(Array(slice.windows.enumerated()), id: \.offset) { _, window in
-                        limit(window, now: now, tint: slice.provider.tint, stale: snapshot?.isStale(at: now) == true)
+                    ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
+                        limit(window, now: now, tint: provider.tint, stale: snapshot?.isStale(at: now) == true)
                     }
                 }
                 .frame(height: 28)
             }
         }
-        .frame(height: 55)
+        .frame(height: NotchGeometry.quotaHeight)
     }
 
     private func limit(_ window: QuotaWindow, now: Date, tint: Color, stale: Bool) -> some View {

@@ -5,10 +5,6 @@ extension QuotaProvider {
         switch self {
         case .codex: return Color(red: 0.13, green: 0.69, blue: 0.54)
         case .antigravity: return .blue
-        case .claude: return .orange
-        case .gemini: return .indigo
-        case .copilot: return .purple
-        case .cursor: return .secondary
         }
     }
 
@@ -16,7 +12,6 @@ extension QuotaProvider {
         switch self {
         case .codex: return URL(string: "https://developers.openai.com/codex/cli/")!
         case .antigravity: return URL(string: "https://antigravity.google/docs/getting-started/?tab=cli")!
-        default: return URL(string: "https://github.com/steipete/CodexBar")!
         }
     }
 }
@@ -28,13 +23,12 @@ extension QuotaFailure {
             switch provider {
             case .antigravity: return L10n.t("需安装 Antigravity CLI", "Install Antigravity CLI")
             case .codex: return L10n.t("未找到 Codex 工具", "Codex tools not found")
-            default: return L10n.t("未找到 CodexBar", "CodexBar not found")
             }
         case .untrustedTool: return L10n.t("工具签名或权限异常，已停止调用", "Tool verification failed")
         case .incompatible: return L10n.t("请更新 Antigravity CLI", "Update Antigravity CLI")
         case .signIn: return L10n.t("请先登录", "Sign in required")
         case .signInFailed: return L10n.t("登录未完成，请重试", "Sign-in incomplete. Try again.")
-        case .loginBusy: return L10n.t("登录端口正忙，请稍后再试", "Login port in use. Try again later.")
+        case .loginBusy: return L10n.t("浏览器登录端口正忙，可用设备代码登录", "Browser sign-in is busy. Try a device code.")
         case .profileStorage: return L10n.t("账号目录不可用，请检查本机文件权限", "Check account folder permissions")
         case .timeout: return L10n.t("查询超时", "Request timed out")
         case .invalidData: return L10n.t("无法识别返回的数据", "Unrecognized report")
@@ -53,9 +47,6 @@ extension QuotaFailure {
         case .codex:
             return L10n.t("请检查网络，并确认本机 Codex 已用 ChatGPT 账号登录。",
                           "Check your connection and sign in to Codex with ChatGPT.")
-        default:
-            return L10n.t("请在 CodexBar 中确认 \(provider.title) 可以显示额度。",
-                          "Check that CodexBar shows \(provider.title) usage.")
         }
     }
 }
@@ -112,7 +103,7 @@ struct QuotaDashboard: View {
     @MainActor private final class Options: ObservableObject {
         @Published var visible = false
         @Published var configuring = false
-        @Published var showMoreProviders = false
+        @Published var filter: AccountFilter?
         @Published var showAllTasks = false
     }
     @StateObject private var ui = Options()
@@ -121,11 +112,7 @@ struct QuotaDashboard: View {
     var body: some View {
         let _ = l10n.language
         VStack(alignment: .leading, spacing: expanded ? 16 : 10) {
-            let compactActions = !expanded && !monitor.targets.isEmpty
-            if !compactActions { header }
-            if !monitor.targets.isEmpty || monitor.options.background || monitor.options.wantsNotifications {
-                QuotaControls(monitor: monitor, style: style, compact: compactActions, configuring: $ui.configuring)
-            }
+            QuotaControls(monitor: monitor, style: style, compact: !expanded, configuring: $ui.configuring)
             if ui.configuring || monitor.targets.isEmpty || monitor.managing != nil {
                 connections
             } else {
@@ -136,9 +123,13 @@ struct QuotaDashboard: View {
                     }
                     .font(.caption).buttonStyle(.link)
                 }
-                let columns = expanded && monitor.targets.count > 1 ? [GridItem(.adaptive(minimum: 310), spacing: 14, alignment: .top)] : [GridItem(.flexible())]
+                let targets = monitor.matching(ui.filter)
+                if !monitor.filters.isEmpty {
+                    AccountFilterMenu(monitor: monitor, selection: $ui.filter)
+                }
+                let columns = expanded && targets.count > 1 ? [GridItem(.adaptive(minimum: 310), spacing: 14, alignment: .top)] : [GridItem(.flexible())]
                 LazyVGrid(columns: columns, alignment: .leading, spacing: expanded ? 14 : 10) {
-                    ForEach(monitor.targets) { target in
+                    ForEach(targets) { target in
                         ProviderQuotaCard(monitor: monitor, target: target, style: style, compact: !expanded)
                     }
                 }
@@ -148,46 +139,20 @@ struct QuotaDashboard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(VisibilityProbe(visible: $ui.visible).allowsHitTesting(false))
         .onChange(of: ui.visible) { monitor.setVisible(surface, $0) }
+        .onChange(of: monitor.filters) { filters in
+            if let selected = ui.filter { ui.filter = filters.first(where: selected.matches) }
+        }
         .onDisappear {
             ui.visible = false
             monitor.setVisible(surface, false)
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Text(L10n.t("AI 订阅", "AI subscriptions"))
-                .font(expanded ? .title2.weight(.semibold) : .headline)
-            Spacer(minLength: 0)
-            if !monitor.targets.isEmpty {
-                QuotaActions(monitor: monitor, configuring: $ui.configuring)
-            }
-        }
-        .frame(minHeight: 24)
-    }
-
     private var connections: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.t("只联网查询开启的服务和账号。重置卡仅供查看。",
-                        "Only enabled services and accounts are queried. Resets are view-only."))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            connectionRow(.codex, L10n.t("使用本机 Codex 登录的 ChatGPT 账号", "Uses the ChatGPT account signed in to Codex"))
-            CodexProfilesView(monitor: monitor)
+            CodexProfilesView(monitor: monitor, configuring: $ui.configuring)
             Divider()
             connectionRow(.antigravity, L10n.t("仅查看 agy 当前账号，换号后请刷新", "Uses the current agy login. Refresh after switching."))
-            Divider()
-            DisclosureGroup(L10n.t("通过 CodexBar 接入更多订阅", "More subscriptions via CodexBar"),
-                            isExpanded: $ui.showMoreProviders) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(L10n.t("仅查询你选择的服务。CodexBar 会使用自己的登录设置，可能请求钥匙串或浏览器访问权限。",
-                                "Only selected providers are queried. CodexBar uses its own sign-in settings and may request Keychain or browser access."))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    ForEach(QuotaProvider.allCases.filter(\.usesCodexBar)) { provider in
-                        connectionRow(provider, nil)
-                    }
-                }.padding(.top, 6)
-            }
-            .font(.subheadline.weight(.medium))
         }
         .padding(15)
         .awakeCardSurface(cornerRadius: 16, style: style)
@@ -225,14 +190,14 @@ struct QuotaDashboard: View {
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
             if monitor.activityEnabled {
-                let tasks = monitor.activity?.tasks ?? []
+                let tasks = monitor.dashboardActivity?.tasks ?? []
                 if tasks.isEmpty {
-                    Text(activityMessage(monitor.activity))
+                    Text(activityMessage(monitor.dashboardActivity))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
                     ForEach(tasks.prefix(ui.showAllTasks ? tasks.count : 2)) { task in
                         QuotaTaskRow(task: task, number: (tasks.firstIndex(of: task) ?? 0) + 1,
-                                     compact: false, visible: ui.visible)
+                                     visible: ui.visible)
                     }
                     if tasks.count > 2 {
                         Button(ui.showAllTasks ? L10n.t("收起", "Show less") : L10n.t("查看全部 \(tasks.count) 个任务", "Show all \(tasks.count) tasks")) {
@@ -269,40 +234,7 @@ func activityMessage(_ activity: ActivityRead?) -> String {
     }
 }
 
-struct QuotaTaskRow: View {
-    let task: CodexActivity
-    let number: Int
-    let compact: Bool
-    let visible: Bool
-    private var fallback: String { L10n.t("任务 \(number)", "Task \(number)") }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: compact ? 8 : 10) {
-            Circle().fill(Color(red: 0.16, green: 0.81, blue: 0.59)).frame(width: 6, height: 6).padding(.top, 5)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: task.title ?? fallback)
-                        .font(.system(size: compact ? 12 : 13, weight: .semibold))
-                        .lineLimit(1).truncationMode(.tail)
-                    Spacer(minLength: 0)
-                    TimelineView(.animation(minimumInterval: 1, paused: !visible)) { context in
-                        Text(task.elapsed(at: context.date))
-                            .font(.system(size: compact ? 11 : 12, weight: .medium, design: .rounded))
-                            .monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    .fixedSize()
-                }
-                Text(verbatim: task.progress ?? task.step.text)
-                    .font(.system(size: compact ? 11 : 12))
-                    .foregroundStyle(.secondary).lineLimit(compact ? 1 : 2).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct ProviderMark: View {
+struct ProviderMark: View {
     let provider: QuotaProvider
     var body: some View {
         Image(systemName: provider.symbol)
@@ -310,6 +242,46 @@ private struct ProviderMark: View {
             .foregroundStyle(provider.tint).frame(width: 30, height: 30)
             .background(provider.tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 9))
             .accessibilityHidden(true)
+    }
+}
+
+struct QuotaUpdateButton: View {
+    @ObservedObject var monitor: QuotaMonitor
+    let target: QuotaTarget
+    let now: Date
+    var showRefreshIcon = false
+
+    var body: some View {
+        let state = monitor.states[target] ?? ProviderState()
+        let last = state.updatedAt
+        let title = last.map { QuotaText.lastUpdate($0, now: now) } ?? "—"
+        let stale = state.snapshot?.isStale(at: now) == true
+        let label = last == nil ? L10n.t("尚未更新", "Not updated") :
+            (showRefreshIcon ? title : L10n.t("更新 \(title)", "Updated \(title)"))
+        let detail = last.map { L10n.t("上次成功更新", "Last successful update") + " · " + QuotaClock.absolute($0) }
+            ?? L10n.t("尚未更新", "Not updated")
+        let suffix = L10n.t("点按仅刷新此账号", "Click to refresh this account")
+        return Button { monitor.refresh(target) } label: {
+            HStack(spacing: 4) {
+                if state.running {
+                    Image(systemName: "arrow.triangle.2.circlepath").accessibilityLabel(L10n.t("刷新中", "Refreshing"))
+                } else if state.error != nil || stale {
+                    Image(systemName: state.error != nil ? "exclamationmark.circle" : "clock.badge.exclamationmark")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel(state.error != nil ? L10n.t("刷新失败", "Failed") : L10n.t("数据较旧", "Stale"))
+                } else if last != nil {
+                    Circle().fill(.green).frame(width: 5, height: 5)
+                }
+                Text(label).monospacedDigit()
+                if showRefreshIcon && !state.running { Image(systemName: "arrow.clockwise") }
+            }
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(state.running)
+        .accessibilityLabel(detail + " · " + suffix)
+        .help([detail, stale ? L10n.t("数据较旧", "Stale") : nil, suffix].compactMap { $0 }.joined(separator: " · "))
     }
 }
 
@@ -348,11 +320,12 @@ struct ProviderQuotaCard: View {
                 }
                 Spacer(minLength: 0)
                 VStack(alignment: .trailing, spacing: 1) {
-                    lastUpdate(now)
+                    QuotaUpdateButton(monitor: monitor, target: target, now: now)
                     AccountIntervalMenu(monitor: monitor, target: target, editor: editor)
                 }
                 .fixedSize()
             }
+            AccountBadges(labels: monitor.labels(for: target))
             if editor.custom { QuotaIntervalField(monitor: monitor, target: target, editor: editor) }
             if let duplicate {
                 Label(L10n.t("与「\(duplicate)」的额度标识相同，请核对登录账号", "Same quota identity as \(duplicate). Check sign-in."),
@@ -409,37 +382,6 @@ struct ProviderQuotaCard: View {
         .padding(.horizontal, 15)
         .padding(.vertical, compact ? 10 : 15)
         .awakeCardSurface(cornerRadius: 16, style: style)
-    }
-
-    private func lastUpdate(_ now: Date) -> some View {
-        let last = state.updatedAt
-        let title = last.map { QuotaText.lastUpdate($0, now: now) } ?? "—"
-        let stale = state.snapshot?.isStale(at: now) == true
-        let label = last == nil ? L10n.t("尚未更新", "Not updated") :
-            L10n.t("更新 \(title)", "Updated \(title)")
-        let detail = last.map { L10n.t("上次成功更新", "Last successful update") + " · " + QuotaClock.absolute($0) }
-            ?? L10n.t("尚未更新", "Not updated")
-        let suffix = L10n.t("点按仅刷新此账号", "Click to refresh this account")
-        return Button { monitor.refresh(target) } label: {
-            HStack(spacing: 4) {
-                if state.running {
-                    Image(systemName: "arrow.triangle.2.circlepath").accessibilityLabel(L10n.t("刷新中", "Refreshing"))
-                } else if state.error != nil || stale {
-                    Image(systemName: state.error != nil ? "exclamationmark.circle" : "clock.badge.exclamationmark")
-                        .foregroundStyle(.orange)
-                        .accessibilityLabel(state.error != nil ? L10n.t("刷新失败", "Failed") : L10n.t("数据较旧", "Stale"))
-                } else if last != nil {
-                    Circle().fill(.green).frame(width: 5, height: 5)
-                }
-                Text(label).monospacedDigit()
-            }
-            .font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(state.running)
-        .accessibilityLabel(label + " · " + suffix)
-        .help([detail, stale ? L10n.t("数据较旧", "Stale") : nil, suffix].compactMap { $0 }.joined(separator: " · "))
     }
 
     private func usage(_ window: QuotaWindow, now: Date, stale: Bool) -> some View {

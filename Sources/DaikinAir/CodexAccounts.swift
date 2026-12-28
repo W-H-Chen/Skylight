@@ -48,7 +48,41 @@ struct CodexHomes: Sendable {
     }
 }
 
-enum CodexAccountAction: Equatable, Sendable { case signIn, remove }
+enum CodexLoginMethod: String, CaseIterable, Identifiable, Sendable {
+    case browser, deviceCode
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .browser: return L10n.t("浏览器登录", "Browser sign-in")
+        case .deviceCode: return L10n.t("设备代码登录", "Device code")
+        }
+    }
+}
+
+enum CodexAccountAction: Equatable, Sendable {
+    case signIn(CodexLoginMethod), remove
+
+    var isLogin: Bool {
+        if case .signIn = self { return true }
+        return false
+    }
+}
+
+/// The code is ephemeral and only displayed in the interactive sign-in row.
+/// Never turn an arbitrary string returned by the helper into a clickable link.
+struct CodexDevicePrompt: Equatable, Sendable {
+    static let page = URL(string: "https://auth.openai.com/codex/device")!
+    let code: String
+
+    init?(url: String, code: String) {
+        guard url == Self.page.absoluteString || url == Self.page.absoluteString + "/",
+              (6...24).contains(code.utf8.count),
+              code.range(of: #"^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$"#, options: .regularExpression) != nil,
+              !code.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return nil }
+        self.code = code
+    }
+}
 
 enum CodexAccounts {
     // The official login server may try to cancel an existing callback listener
@@ -87,34 +121,39 @@ enum CodexAccounts {
 
     /// Always on the account worker. The sign-in action is the sole code path
     /// allowed to launch the system browser. Logout cannot target the default CLI.
-    static func run(_ action: CodexAccountAction, id: UUID, cancelled: @escaping @Sendable () -> Bool) -> Result<Void, QuotaFailure> {
+    static func run(_ action: CodexAccountAction, id: UUID, cancelled: @escaping @Sendable () -> Bool,
+                    present: @escaping @Sendable (CodexDevicePrompt) -> Void) -> Result<String?, QuotaFailure> {
         do {
             let homes = CodexHomes()
             guard !cancelled() else { throw QuotaFailure.cancelled }
             if action == .remove, try homes.location(id) == nil {
                 // A draft whose login was cancelled before creation has no state.
-                return .success(())
+                return .success(nil)
             }
             let binary = try QuotaClient.executable(for: .codex)
             guard !cancelled() else { throw QuotaFailure.cancelled }
-            guard let directory = try homes.location(id, create: action == .signIn) else {
+            guard let directory = try homes.location(id, create: action.isLogin) else {
                 throw QuotaFailure.profileStorage
             }
             let channel = try CodexChannel(binary, arguments: CodexHomes.arguments, home: directory)
             defer { channel.close() }
             try channel.initialize(cancelled: cancelled)
             switch action {
-            case .signIn:
-                guard loginPortFree() else { throw QuotaFailure.loginBusy }
-                try channel.login(cancelled: cancelled) { url in
+            case .signIn(let method):
+                if method == .browser, !loginPortFree() { throw QuotaFailure.loginBusy }
+                try channel.login(method: method, timeout: method == .deviceCode ? 900 : 300,
+                                  cancelled: cancelled, present: present) { url in
                     DispatchQueue.main.sync { !cancelled() && NSWorkspace.shared.open(url) }
                 }
+                // Optional display metadata must not turn a successful sign-in
+                // into a failure or trigger another token refresh.
+                return .success(try? channel.maskedHint(cancelled: cancelled))
             case .remove:
                 try channel.logout(cancelled: cancelled)
                 channel.close()
                 try homes.remove(id, expected: directory)
             }
-            return .success(())
+            return .success(nil)
         } catch let failure as QuotaFailure { return .failure(failure) }
         catch { return .failure(.unavailable) }
     }

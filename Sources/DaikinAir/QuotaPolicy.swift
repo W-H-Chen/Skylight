@@ -25,12 +25,101 @@ enum QuotaTarget: Hashable, Identifiable, Sendable {
     var minimumMinutes: Int { provider == .codex ? 1 : 5 }
 }
 
+/// Optional organization is local only. Display names are never used to
+/// locate a login, choose its interval or match a notification.
+struct AccountLabels: Codable, Equatable, Sendable {
+    var name = ""
+    var group = ""
+    var tags: [String] = []
+
+    static func parse(name: String, group: String, tags: String) -> Self? {
+        func field(_ raw: String, maxLength: Int) -> String? {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.isEmpty { return "" }
+            guard value.count <= maxLength else { return nil }
+            let text = CodexProfile.cleaned(value)
+            return text.isEmpty ? nil : text
+        }
+        guard let title = field(name, maxLength: 24), let category = field(group, maxLength: 16),
+              tags.utf8.count <= 512 else { return nil }
+        var list = [String]()
+        for part in tags.split(whereSeparator: { ",，、".contains($0) }) {
+            let item = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let tag = field(String(item.drop(while: { $0 == "#" })), maxLength: 12) else { return nil }
+            if !tag.isEmpty && !list.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                list.append(tag)
+            }
+        }
+        guard list.count <= 6 else { return nil }
+        return Self(name: title, group: category, tags: list)
+    }
+
+    var validated: Self {
+        Self.parse(name: name, group: group, tags: tags.joined(separator: ",")) ?? Self()
+    }
+
+    var filters: [AccountFilter] {
+        (group.isEmpty ? [] : [AccountFilter.group(group)]) + tags.map(AccountFilter.tag)
+    }
+}
+
+enum AccountFilter: Hashable, Identifiable, Sendable {
+    case group(String), tag(String)
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .group(let name): return name
+        case .tag(let name): return "#" + name
+        }
+    }
+    var isGroup: Bool {
+        if case .group = self { return true }
+        return false
+    }
+    func matches(_ candidate: Self) -> Bool {
+        isGroup == candidate.isGroup && title.caseInsensitiveCompare(candidate.title) == .orderedSame
+    }
+}
+
 struct CodexProfile: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     var label: String
     var connected: Bool
     var enabled: Bool
+    var group: String?
+    var tags: [String]?
+    var signedInAt: Date?
+    var hint: String?
+
+    var labels: AccountLabels {
+        get { AccountLabels(name: label, group: group ?? "", tags: tags ?? []) }
+        set {
+            label = newValue.name
+            group = newValue.group.isEmpty ? nil : newValue.group
+            tags = newValue.tags.isEmpty ? nil : newValue.tags
+        }
+    }
+
     var target: QuotaTarget { .profile(id) }
+
+    // Only a short hint is retained. Never keep the mailbox or its domain.
+    static func maskedHint(_ address: String) -> String? {
+        guard address.utf8.count <= 320 else { return nil }
+        let parts = address.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[1].isEmpty, parts[0].count >= 2,
+              parts[0].range(of: #"^[a-zA-Z0-9._+-]+$"#, options: .regularExpression) != nil else { return nil }
+        let local = parts[0]
+        let prefix = local.prefix(local.count >= 5 ? 2 : 1)
+        let suffix = local.suffix(local.count >= 5 ? 1 : 0)
+        return checkedHint("\(prefix)•••\(suffix)@…")
+    }
+
+    static func checkedHint(_ hint: String?) -> String? {
+        guard let hint, hint.utf8.count <= 24,
+              hint.range(of: #"^[a-zA-Z0-9._+-]{1,2}•••[a-zA-Z0-9._+-]?@…\z"#,
+                         options: .regularExpression) != nil else { return nil }
+        return hint
+    }
 
     static func cleaned(_ name: String) -> String {
         let trimmed = name.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -46,29 +135,50 @@ struct QuotaOptions: Codable, Equatable, Sendable {
     // 0 = visible only, -1 = adaptive, 1...1440 = fixed minutes.
     static let choices = [0, -1, 1, 5, 15, 30, 60, 120, 300, 720, 1440]
     static let thresholds = [5, 10, 15, 20, 25]
-    var minutes = 0
-    var includeOthers = false
     var lowAlerts = false
     var burnAlerts = false
     var lowPercent = 10
     var burnPoints = 10
-    // Optional so settings from before per-account overrides still decode.
+    // An absent entry means visible-only. A v3.8 zero was an explicit opt-out
+    // and must take precedence over its global interval during migration.
     private var intervals: [String: Int]?
-
-    var adaptive: Bool { minutes == -1 }
-    var background: Bool { minutes != 0 }
     var wantsNotifications: Bool { lowAlerts || burnAlerts }
 
-    func background(for provider: QuotaProvider) -> Bool {
-        background && (provider == .codex || includeOthers)
+    private struct Legacy: Decodable {
+        let minutes: Int
+        let includeOthers: Bool
     }
 
-    func override(for target: QuotaTarget) -> Int? { intervals?[target.preferenceKey] }
+    static let key = "quotaOptions.v2"
 
-    mutating func setInterval(_ value: Int?, for target: QuotaTarget) {
-        if let value, value != 0 && value != -1 && !(target.minimumMinutes...1440).contains(value) { return }
+    static func load(from defaults: UserDefaults, providers: Set<QuotaProvider>, profiles: [CodexProfile]) -> Self {
+        let current = defaults.data(forKey: key)
+        guard let data = current ?? defaults.data(forKey: "quotaOptions.v1"),
+              let decoded = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        var result = decoded.validated()
+        result.retainProfiles(Set(profiles.map(\.id)))
+        if current == nil {
+            // Freeze the effective v3.8 settings once, including paused profiles.
+            // A provider first enabled or an account added later never inherits.
+            if let old = try? JSONDecoder().decode(Legacy.self, from: data),
+               old.minutes == -1 || (1...1440).contains(old.minutes) {
+                for target in providers.map(QuotaTarget.current) + profiles.filter(\.connected).map(\.target) {
+                    guard result.intervals?[target.preferenceKey] == nil,
+                          target.provider == .codex || old.includeOthers else { continue }
+                    result.setInterval(old.minutes == -1 ? -1 : max(old.minutes, target.minimumMinutes), for: target)
+                }
+            }
+            defaults.set(try? JSONEncoder().encode(result), forKey: key)
+        }
+        return result
+    }
+
+    func effectiveMinutes(for target: QuotaTarget) -> Int { intervals?[target.preferenceKey] ?? 0 }
+
+    mutating func setInterval(_ value: Int, for target: QuotaTarget) {
+        guard value == 0 || value == -1 || (target.minimumMinutes...1440).contains(value) else { return }
         var settings = intervals ?? [:]
-        settings[target.preferenceKey] = value
+        settings[target.preferenceKey] = value == 0 ? nil : value
         intervals = settings.isEmpty ? nil : settings
     }
 
@@ -82,26 +192,8 @@ struct QuotaOptions: Codable, Equatable, Sendable {
         if intervals?.isEmpty == true { intervals = nil }
     }
 
-    func defaultMinutes(for target: QuotaTarget) -> Int {
-        guard background(for: target.provider) else { return 0 }
-        return adaptive ? -1 : max(minutes, target.minimumMinutes)
-    }
-
-    func effectiveMinutes(for target: QuotaTarget) -> Int {
-        override(for: target) ?? defaultMinutes(for: target)
-    }
-
-    func resolved(for target: QuotaTarget) -> Self {
-        var specific = self
-        specific.minutes = effectiveMinutes(for: target)
-        // An explicit selection on a non-Codex card opts in that service alone.
-        specific.includeOthers = specific.minutes != 0 && target.provider != .codex
-        return specific
-    }
-
     func validated() -> Self {
         var copy = self
-        if !(-1...1440).contains(minutes) { copy.minutes = 0 }
         if !Self.thresholds.contains(lowPercent) { copy.lowPercent = 10 }
         if !Self.thresholds.contains(burnPoints) { copy.burnPoints = 10 }
         return copy
@@ -187,9 +279,9 @@ struct QuotaSchedule: Equatable, Sendable {
         activityEdge = nil
     }
 
-    func deadline(provider: QuotaProvider, options: QuotaOptions, visible: Bool, running: Bool,
+    func deadline(provider: QuotaProvider, minutes: Int, visible: Bool, running: Bool,
                   state: ProviderState, now: Date) -> Date? {
-        let background = options.background(for: provider)
+        let background = minutes != 0
         guard !state.running, visible || background else { return nil }
         guard let attempted = state.attempted, attempted <= now.addingTimeInterval(5) else { return now }
         if let error = state.error {
@@ -202,7 +294,7 @@ struct QuotaSchedule: Equatable, Sendable {
             default:
                 retry = [60.0, 300, 900, 1800, 3600][max(0, failures - 1)]
             }
-            let fixed = background && options.minutes > 0 ? Double(options.minutes * 60) : 0
+            let fixed = minutes > 0 ? Double(minutes * 60) : 0
             return attempted.addingTimeInterval(max(fixed, retry, provider == .codex ? 0 : 300))
         }
         guard let value = state.snapshot else { return attempted.addingTimeInterval(180) }
@@ -210,7 +302,7 @@ struct QuotaSchedule: Equatable, Sendable {
         var next: Date
         if !background {
             next = attempted.addingTimeInterval(180)
-        } else if options.adaptive {
+        } else if minutes == -1 {
             if codex && running {
                 next = attempted.addingTimeInterval(value.busyInterval(at: now))
             } else {
@@ -220,8 +312,7 @@ struct QuotaSchedule: Equatable, Sendable {
                 next = min(next, edge)
             }
         } else {
-            let minutes = max(options.minutes, codex ? 1 : 5)
-            next = attempted.addingTimeInterval(Double(minutes * 60))
+            next = attempted.addingTimeInterval(Double(max(minutes, codex ? 1 : 5) * 60))
         }
         if let reset = value.nextChange, reset > attempted {
             next = min(next, reset.addingTimeInterval(1))

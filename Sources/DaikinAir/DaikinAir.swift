@@ -61,14 +61,6 @@ enum RefreshUnit: String, CaseIterable, Identifiable {
 enum ConnectionChannel: Equatable {
     case lan, mqtt, offline
 
-    var notchTitle: String {
-        switch self {
-        case .lan: return L10n.t("局域网", "LAN")
-        case .mqtt: return "MQTT"
-        case .offline: return L10n.t("离线", "Offline")
-        }
-    }
-
     var statusTitle: String {
         switch self {
         case .lan: return L10n.t("局域网", "LAN")
@@ -156,6 +148,17 @@ enum AppTab: Int, CaseIterable, Identifiable {
         case .traffic: return "chart.xyaxis.line"
         case .quota: return "gauge.with.dots.needle.67percent"
         case .settings: return "gearshape"
+        }
+    }
+}
+
+enum AppearanceSection: CaseIterable {
+    case menuBar, notch, general
+    var title: String {
+        switch self {
+        case .menuBar: return L10n.t("状态栏", "Menu Bar")
+        case .notch: return L10n.t("刘海", "Notch")
+        case .general: return L10n.t("通用", "General")
         }
     }
 }
@@ -379,7 +382,7 @@ struct DeviceDisplay {
 
     var notchTimestampText: String {
         guard let updatedAt else { return "" }
-        return L10n.t("已更新 · ", "Updated · ") + Self.notchFormatter.string(from: updatedAt)
+        return Self.notchFormatter.string(from: updatedAt)
     }
 
     mutating func update(_ values: [Reading]?, source: String, fresh: Bool, unavailable: String,
@@ -458,6 +461,12 @@ struct DeviceDisplay {
     let awake = AwakeManager()
     let traffic: TrafficManager
     let quota: QuotaMonitor
+    private let guideWindow = GuideWindow()
+
+    func showGuide() {
+        guideWindow.present(meter: self)
+    }
+
     @Published private(set) var devices: [String: DeviceDisplay] = [:]
     @Published private(set) var preferred = UserDefaults.standard.string(forKey: "selectedSensor")
     @Published var tabLayout = TabLayout(UserDefaults.standard.array(forKey: "topTabLayout") as? [Int] ?? []) {
@@ -507,8 +516,29 @@ struct DeviceDisplay {
     @Published var menuReading = MenuReading.preference(UserDefaults.standard.string(forKey: "menuReading")) {
         didSet { UserDefaults.standard.set(menuReading.rawValue, forKey: "menuReading") }
     }
+    @Published var orbEnabled = UserDefaults.standard.bool(forKey: "orbEnabled") {
+        didSet {
+            UserDefaults.standard.set(orbEnabled, forKey: "orbEnabled")
+            if !orbEnabled, orbHiddenOn != nil { orbHiddenOn = nil }
+        }
+    }
+    @Published var orbHiddenOn = UserDefaults.standard.object(forKey: "orbHiddenOn") as? Date {
+        didSet { UserDefaults.standard.set(orbHiddenOn, forKey: "orbHiddenOn") }
+    }
+    @Published var islandEnabled = UserDefaults.standard.bool(forKey: "islandEnabled") {
+        didSet { UserDefaults.standard.set(islandEnabled, forKey: "islandEnabled") }
+    }
+    @Published var islandStatus: IslandStatus?
+    var retryIsland: (() -> Void)?
+    var resetOrb: (() -> Void)?
+    private var liveSession: AnyObject?
+    func startLiveSession(_ delegate: IslandDelegate) { liveSession = LiveIsland.connect(self, delegate: delegate) }
+
     @Published var notchEnabled = UserDefaults.standard.object(forKey: "notchEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notchEnabled, forKey: "notchEnabled") }
+    }
+    @Published var edgeHandleEnabled = UserDefaults.standard.bool(forKey: "edgeHandleEnabled") {
+        didSet { UserDefaults.standard.set(edgeHandleEnabled, forKey: "edgeHandleEnabled") }
     }
     @Published var notchPreview = false
     @Published var notchStyle = NotchStyle(rawValue: UserDefaults.standard.string(forKey: "notchStyle") ?? "") ?? .gradient {
@@ -517,14 +547,20 @@ struct DeviceDisplay {
     @Published var notchShadow = UserDefaults.standard.object(forKey: "notchShadow") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notchShadow, forKey: "notchShadow") }
     }
+    @Published var notchHaptics = UserDefaults.standard.object(forKey: "notchHaptics") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(notchHaptics, forKey: "notchHaptics") }
+    }
     @Published var notchShowTraffic = UserDefaults.standard.object(forKey: "notchShowTraffic") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notchShowTraffic, forKey: "notchShowTraffic") }
     }
     @Published var notchShowQuota = UserDefaults.standard.object(forKey: "notchShowQuota") as? Bool ?? true {
         didSet { UserDefaults.standard.set(notchShowQuota, forKey: "notchShowQuota") }
     }
-    @Published var notchFollowTasks = UserDefaults.standard.bool(forKey: "notchFollowTasks") {
-        didSet { UserDefaults.standard.set(notchFollowTasks, forKey: "notchFollowTasks") }
+    @Published var panelHome = PanelHome.load(.standard) {
+        didSet { UserDefaults.standard.set(panelHome.rawValue, forKey: "panelHome") }
+    }
+    @Published var animateOrb = UserDefaults.standard.bool(forKey: "animateOrb") {
+        didSet { UserDefaults.standard.set(animateOrb, forKey: "animateOrb") }
     }
     @Published var ribbonIcon = UserDefaults.standard.object(forKey: "ribbonIcon") as? Bool ?? true {
         didSet { UserDefaults.standard.set(ribbonIcon, forKey: "ribbonIcon") }
@@ -547,6 +583,9 @@ struct DeviceDisplay {
         rawValue: UserDefaults.standard.string(forKey: "awakeCardStyle") ?? ""
     ) ?? .liquid {
         didSet { UserDefaults.standard.set(awakeCardStyle.rawValue, forKey: "awakeCardStyle") }
+    }
+    @Published var appearanceSection: AppearanceSection = .menuBar {
+        didSet { if appearanceSection != .notch { notchPreview = false } }
     }
     @Published var settingsCategory: SettingsCategory = .connection {
         didSet {
@@ -789,9 +828,13 @@ struct DeviceDisplay {
     }
 
     #if SKYLIGHT_TEST
-    init(previewTab: AppTab, monitor: QuotaMonitor, display: DeviceDisplay? = nil) {
+    init(previewTab: AppTab, monitor: QuotaMonitor, display: DeviceDisplay? = nil, guideSample: Bool = false) {
         historyStore = nil
-        traffic = TrafficManager(store: nil, initiallyEnabled: false)
+        traffic = TrafficManager(store: nil, initiallyEnabled: guideSample)
+        if guideSample {
+            preferred = "sample"
+            lanEntries = [LANEndpoint(urlString: "http://192.168.0.2", deviceID: "sample")]
+        }
         quota = monitor
         activeTab = previewTab
         if let display { devices = ["sample": display] }
@@ -1201,7 +1244,7 @@ struct DeviceDisplay {
         if tab == .traffic {
             traffic.refreshAllSnapshots()
         }
-        if animated {
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             withAnimation(.easeInOut(duration: 0.20)) {
                 activeTab = tab
             }
@@ -2164,6 +2207,9 @@ struct LiquidGlassSegmentedBar<Option: Hashable>: NSViewRepresentable {
         if let idx = items.firstIndex(where: { $0.value == selection }) {
             control.selectedSegment = idx
         }
+        // Resolve AppKit's internal label layout before SwiftUI places the
+        // control. A zero-sized first layout can leave the labels at (0, 0).
+        control.sizeToFit()
         return control
     }
 
@@ -2261,12 +2307,19 @@ struct LiquidGlassMenuDropdown<MenuItems: View>: View {
     }
 }
 
-private struct MaterialChoices: View {
-    @Binding var selection: PopoverBackgroundStyle
+private protocol AppearanceChoice: CaseIterable, Hashable {
+    var title: String { get }
+}
+extension PopoverBackgroundStyle: AppearanceChoice {}
+extension AppearanceSection: AppearanceChoice {}
+extension PanelHome: AppearanceChoice {}
+
+private struct AppearanceChoices<Option: AppearanceChoice>: View {
+    @Binding var selection: Option
     @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
         HStack(spacing: 0) {
-            ForEach(PopoverBackgroundStyle.allCases) { style in
+            ForEach(Array(Option.allCases), id: \.self) { style in
                 let selected = style == selection
                 Button {
                     withAnimation(reduce ? nil : .easeInOut(duration: 0.17)) { selection = style }
@@ -2295,36 +2348,22 @@ private struct MaterialChoices: View {
 
 private struct ModeGlassSwitcher: View {
     @ObservedObject var meter: Meter
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func width(for meter: Meter) -> CGFloat {
+        let segment: CGFloat = meter.language == .en ? 72 : 64
+        return CGFloat(meter.tabLayout.visible.count) * segment + 8
+    }
 
     var body: some View {
-        let _ = meter.language
-        HStack(spacing: 0) {
-            ForEach(meter.tabLayout.visible) { tab in
-                let selected = meter.activeTab == tab
-                Button {
-                    meter.setActiveTab(tab, animated: !reduceMotion)
-                } label: {
-                    Text(tab.title)
-                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                        .lineLimit(1).minimumScaleFactor(0.87)
-                        .frame(width: 64, height: 25)
-                        .background(Capsule().fill(Color.primary.opacity(selected ? 0.13 : 0)))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(3)
-        .background {
-            if #available(macOS 26, *) {
-                Capsule().fill(.clear).glassEffect(.regular, in: Capsule())
-            } else {
-                Capsule().fill(.regularMaterial)
-            }
-        }
-        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.6))
+        let tabs = meter.tabLayout.visible
+        // Keep one native control alive while changing pages. AppKit owns the
+        // moving selection, pointer tracking and keyboard navigation.
+        LiquidGlassSegmentedBar(
+            items: tabs.map { .init(title: $0.title, value: $0) },
+            selection: Binding(get: { meter.activeTab }, set: { meter.setActiveTab($0) }),
+            controlSize: .large, distribution: .fillEqually, roleKind: .tabs
+        )
+        .frame(width: Self.width(for: meter), height: 28)
     }
 }
 
@@ -3023,7 +3062,7 @@ private struct SettingsCategorySelector: View {
     }
 }
 
-private struct SettingsSwitchRow: View {
+struct SettingsSwitchRow: View {
     let title: String
     @Binding var isOn: Bool
     var disabled = false
@@ -3038,6 +3077,7 @@ private struct SettingsSwitchRow: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .disabled(disabled)
+                .accessibilityLabel(title)
         }
     }
 }
@@ -3141,27 +3181,14 @@ struct Panel: View {
                 }
             }
 
-            switch meter.activeTab {
-            case .air:
-                readingsContent
-            case .awake:
-                let dashboard = AwakeDashboardView(awake: meter.awake, expanded: expanded,
-                                                   cardStyle: meter.awakeCardStyle)
-                if expanded { dashboard }
-                else { FittedSettingsPane { dashboard } }
-            case .traffic:
-                TrafficDashboardView(
-                    traffic: meter.traffic,
-                    expanded: expanded,
-                    cardStyle: meter.awakeCardStyle,
-                    openMainWindow: openMainWindow
-                )
-            case .quota:
-                let dashboard = QuotaDashboard(monitor: meter.quota, expanded: expanded, style: meter.awakeCardStyle)
-                if expanded { dashboard }
-                else { FittedSettingsPane { dashboard } }
-            case .settings:
-                settingsContent
+            if expanded {
+                selectedPage
+            } else {
+                // Transition only the page. The native slider must keep the
+                // same NSView and tracking session when a tab changes.
+                selectedPage
+                    .id(meter.activeTab)
+                    .transition(.opacity.combined(with: .offset(y: 5)))
             }
 
             footerSection
@@ -3169,12 +3196,38 @@ struct Panel: View {
         .padding(.horizontal, expanded ? chromeMargin : 16)
         .padding(.top, expanded ? topMargin : 14)
         .padding(.bottom, expanded ? bottomMargin : 14)
-        .frame(width: expanded ? nil : (meter.tabLayout.visible.count > 3 ? 426 : 362))
+        .frame(width: expanded ? nil : max(362, ModeGlassSwitcher.width(for: meter) + 162))
         .frame(maxWidth: expanded ? .infinity : nil, alignment: .leading)
         .background {
             if !expanded {
                 PopoverBackgroundSurface(style: meter.popoverBackground)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var selectedPage: some View {
+        switch meter.activeTab {
+        case .air:
+            readingsContent
+        case .awake:
+            let dashboard = AwakeDashboardView(awake: meter.awake, expanded: expanded,
+                                               cardStyle: meter.awakeCardStyle)
+            if expanded { dashboard }
+            else { FittedSettingsPane { dashboard } }
+        case .traffic:
+            TrafficDashboardView(
+                traffic: meter.traffic,
+                expanded: expanded,
+                cardStyle: meter.awakeCardStyle,
+                openMainWindow: openMainWindow
+            )
+        case .quota:
+            let dashboard = QuotaDashboard(monitor: meter.quota, expanded: expanded, style: meter.awakeCardStyle)
+            if expanded { dashboard }
+            else { FittedSettingsPane { dashboard } }
+        case .settings:
+            settingsContent
         }
     }
 
@@ -3632,27 +3685,19 @@ struct Panel: View {
     private var appearanceSettingsPane: some View {
         let _ = meter.language
         return VStack(alignment: .leading, spacing: 12) {
-            if expanded || meter.syncThemes {
-                HStack(spacing: 10) {
-                    Text(L10n.t("主题", "Theme"))
-                        .font(.system(size: 13))
-                    Spacer(minLength: 8)
-                    ThemeSegmentedPicker(selection: $meter.windowTheme)
-                }
-                .zIndex(10)
+            AppearanceChoices(selection: $meter.appearanceSection)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(L10n.t("外观分类", "Appearance section"))
+            switch meter.appearanceSection {
+            case .menuBar: menuBarAppearance
+            case .notch: notchAppearance
+            case .general: generalAppearance
             }
+        }
+    }
 
-            if expanded {
-                SettingsSwitchRow(title: L10n.t("同步状态栏窗口主题", "Sync menu bar window theme"), isOn: $meter.syncThemes)
-                    .help(L10n.t("关闭后，状态栏窗口跟随系统。", "When off, the menu bar window follows the system."))
-                HStack(spacing: 10) {
-                    Text(L10n.t("边缘遮罩强度", "Edge shading"))
-                    Slider(value: $meter.edgeStrength, in: 0...1).accessibilityLabel(L10n.t("边缘遮罩强度", "Edge shading"))
-                    Text("\(Int((meter.edgeStrength * 100).rounded()))%")
-                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
-                }.font(.system(size: 12))
-            }
-
+    private var menuBarAppearance: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Text(L10n.t("状态栏显示", "Menu Bar Display"))
                     .font(.system(size: 13))
@@ -3676,6 +3721,9 @@ struct Panel: View {
                 }
             }
 
+            if meter.menuReading == .quota {
+                MenuQuotaSettings(monitor: meter.quota)
+            }
             HStack {
                 Text(L10n.t("状态栏图标", "Menu Bar Icon"))
                 Spacer()
@@ -3695,47 +3743,86 @@ struct Panel: View {
             }
             ReadingIconSwitch(awake: meter.awake)
 
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.t("状态栏窗口背景", "Popover Background"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                AppearanceChoices(selection: $meter.popoverBackground)
+                .frame(height: 28)
+            }
+        }
+    }
+
+    private var generalAppearance: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if expanded || meter.syncThemes {
+                HStack(spacing: 10) {
+                    Text(L10n.t("主题", "Theme"))
+                        .font(.system(size: 13))
+                    Spacer(minLength: 8)
+                    ThemeSegmentedPicker(selection: $meter.windowTheme)
+                }
+                .zIndex(10)
+            }
+
+            if expanded {
+                SettingsSwitchRow(title: L10n.t("同步状态栏窗口主题", "Sync menu bar window theme"), isOn: $meter.syncThemes)
+                    .help(L10n.t("关闭后，状态栏窗口跟随系统。", "When off, the menu bar window follows the system."))
+                HStack(spacing: 10) {
+                    Text(L10n.t("边缘遮罩强度", "Edge shading"))
+                    Slider(value: $meter.edgeStrength, in: 0...1).accessibilityLabel(L10n.t("边缘遮罩强度", "Edge shading"))
+                    Text("\(Int((meter.edgeStrength * 100).rounded()))%")
+                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                }.font(.system(size: 12))
+            }
+
             SettingsSwitchRow(title: L10n.t("在程序坞显示图标", "Show Dock Icon"), isOn: $meter.showDockIcon)
 
             AppIconPickerRow(selection: $meter.appIcon)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.t("状态栏窗口背景", "Popover Background"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                MaterialChoices(selection: $meter.popoverBackground)
-                .frame(height: 28)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
                 Text(L10n.t("常醒、流量与额度材质", "Dashboard Card Material"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                MaterialChoices(selection: $meter.awakeCardStyle)
+                AppearanceChoices(selection: $meter.awakeCardStyle)
                 .frame(height: 28)
             }
+        }
+    }
 
-            Divider().opacity(0.45)
-
-            SettingsSwitchRow(
-                title: L10n.t("启用刘海面板", "Enable Notch Panel"),
-                isOn: $meter.notchEnabled,
-                disabled: NotchDisplay.screen == nil && !meter.notchEnabled
-            )
-            if NotchDisplay.screen == nil {
-                Text(L10n.t("需要带刘海的内建显示屏", "Requires a built-in MacBook notch display"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+    private var notchAppearance: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSwitchRow(title: L10n.t("内建屏幕刘海面板", "Built-in Notch Panel"), isOn: $meter.notchEnabled)
+            VStack(alignment: .leading, spacing: 5) {
+                SettingsSwitchRow(title: L10n.t("无刘海屏幕顶部把手", "Top Handle on Displays Without a Notch"),
+                                  isOn: $meter.edgeHandleEnabled)
+                Text(L10n.t("包括外接屏。把指针顶到屏幕上边缘正中，停留约半秒展开。移开自动收起。",
+                            "On a flat display, including an external one, hold the pointer against the top center for half a second. Move away to hide."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-
-            if meter.notchEnabled {
+            IslandOptions(meter: meter)
+            if meter.notchShowQuota || meter.islandEnabled {
+                Divider().opacity(0.45)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(L10n.t("默认首页", "Default Page")).font(.system(size: 13))
+                    AppearanceChoices(selection: $meter.panelHome).frame(height: 28)
+                    Text(meter.panelHome == .tasks
+                         ? L10n.t("有 Codex 任务时优先展开 AI，空闲时显示空气。", "Open AI during Codex tasks and Air when idle.")
+                         : L10n.t("刘海、顶部把手和悬浮球共用。系统实时活动也会优先显示所选内容。", "Shared by the notch, top handle and orb. Live Activities also prioritize this content."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if meter.orbEnabled || meter.edgeHandleEnabled || (meter.notchEnabled && NotchDisplay.screen != nil) {
+                Divider().opacity(0.45)
                 SettingsSwitchRow(title: L10n.t("刘海面板投影", "Notch Panel Shadow"), isOn: $meter.notchShadow)
+                SettingsSwitchRow(title: L10n.t("触控板震动", "Trackpad Haptics"), isOn: $meter.notchHaptics)
+                Text(L10n.t("刘海和顶部把手在展开、切页时轻震。悬浮球只在切页时轻震。", "The notch and handle give feedback on open and page changes. The orb only gives feedback on page changes."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 SettingsSwitchRow(title: L10n.t("刘海显示实时网速", "Show Live Speed in Notch"), isOn: $meter.notchShowTraffic)
-                SettingsSwitchRow(title: L10n.t("刘海显示 AI 额度页", "Show AI Quota Page"), isOn: $meter.notchShowQuota)
+                SettingsSwitchRow(title: L10n.t("显示 AI 额度页", "Show AI Quota Page"), isOn: $meter.notchShowQuota)
                 if meter.notchShowQuota {
-                    SettingsSwitchRow(title: L10n.t("有 Codex 任务时优先展开 AI 页", "Open AI First During Tasks"), isOn: $meter.notchFollowTasks)
-                    Text(L10n.t("点击刘海右侧状态或双指横滑切页。任务隐私和订阅在「额度」中管理。",
-                                "Click the status or swipe sideways to switch. Manage privacy and subscriptions in Quota."))
+                    Text(L10n.t("点击 AI 或空气，或用双指横滑切页。任务隐私和订阅在「额度」中管理。",
+                                "Click AI or Air, or swipe sideways with two fingers. Manage privacy and subscriptions in Quota."))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
 
@@ -4016,6 +4103,18 @@ struct Panel: View {
 
             Divider().opacity(0.45)
 
+            HStack(spacing: 8) {
+                Label(L10n.t("新手引导", "Getting Started"), systemImage: "map")
+                    .font(.system(size: 12.5, weight: .medium))
+                Spacer(minLength: 6)
+                AboutOutlineButton(symbol: "play.fill", title: L10n.t("重新查看", "Replay Guide")) {
+                    meter.showGuide()
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            Divider().opacity(0.45)
+
             // Repository row
             HStack(spacing: 8) {
                 Text(L10n.t("GitHub 仓库", "GitHub Repo"))
@@ -4249,6 +4348,15 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
     private var isProgrammaticResize = false
     private var wasEditing = false
 
+    #if SKYLIGHT_TEST
+    var captureFixture: ((NSWindow) -> Void)?
+    private final class DashboardPanel: NSWindow {
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    }
+    #else
+    private typealias DashboardPanel = NSWindow
+    #endif
+
     func open(meter: Meter) {
         self.meter = meter
         if controller == nil {
@@ -4269,7 +4377,7 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
                 ? NSSize(width: Self.settingsTargetWidth, height: 380)
                 : savedDashboardSize
 
-            let window = NSWindow(
+            let window = DashboardPanel(
                 contentRect: NSRect(origin: .zero, size: initialSize),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
@@ -4339,6 +4447,12 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
             controller?.window?.appearance = meter.windowTheme.nsAppearance
             updateTabs()
         }
+        #if SKYLIGHT_TEST
+        if let captureFixture, let window = controller?.window {
+            captureFixture(window)
+            return
+        }
+        #endif
         NSApp.activate(ignoringOtherApps: true)
         controller?.showWindow(nil)
         controller?.window?.makeKeyAndOrderFront(nil)
@@ -4580,11 +4694,13 @@ final class MainWindow: NSObject, ObservableObject, NSToolbarDelegate, NSWindowD
 @main
 #endif
 struct SkylightApp: App {
+    @NSApplicationDelegateAdaptor(IslandDelegate.self) private var islandDelegate
     @StateObject private var meter: Meter
     @StateObject private var mainWindow: MainWindow
     @StateObject private var notch: NotchDisplay
 
     init() {
+        let welcome = WelcomeGuide.shouldOffer(in: .standard)
         CloudSessionStore.loadSessionInput()
         let meter = Meter()
         let notch = NotchDisplay()
@@ -4592,13 +4708,24 @@ struct SkylightApp: App {
         _mainWindow = StateObject(wrappedValue: mainWindow)
         _meter = StateObject(wrappedValue: meter)
         _notch = StateObject(wrappedValue: notch)
-        Task { @MainActor [meter, notch, mainWindow] in
+        Task { @MainActor [meter, notch, mainWindow, islandDelegate] in
+            islandDelegate.route = { [weak meter, weak mainWindow] tab in
+                guard let meter, meter.islandEnabled else { return }
+                if meter.tabLayout.visible.contains(tab) { meter.setActiveTab(tab, animated: false) }
+                mainWindow?.open(meter: meter)
+            }
+            meter.startLiveSession(islandDelegate)
             meter.applyDockIconPolicy(keepWindowFocus: false)
             meter.appIcon.applyToApplication(persistBundleIcon: false)
-            notch.connect(meter) { [weak meter, weak mainWindow] in
+            notch.connect(meter, openWindow: { [weak meter, weak mainWindow] in
+                if let meter { mainWindow?.open(meter: meter) }
+            }) { [weak meter, weak mainWindow] in
                 guard let meter, meter.tabLayout.visible.contains(.quota) else { return }
                 meter.setActiveTab(.quota, animated: false)
                 mainWindow?.open(meter: meter)
+            }
+            if welcome {
+                islandDelegate.afterLaunch { [weak meter] in meter?.showGuide() }
             }
             meter.awake.startMonitoring()
             if meter.traffic.monitoringEnabled {
@@ -4764,7 +4891,7 @@ private struct ProgressiveEdgeBlurMask: View {
     }
 }
 
-private struct MaskedBackdropBlurView: NSViewRepresentable {
+struct MaskedBackdropBlurView: NSViewRepresentable {
     let isTop: Bool
 
     private static let topMask = makeGradientMask(isTop: true)
@@ -4846,6 +4973,7 @@ private struct DashboardWindow: View {
                 .allowsHitTesting(false)
 
         }
+
     }
 }
 

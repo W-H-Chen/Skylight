@@ -1817,7 +1817,7 @@ final class AwakeManager: ObservableObject {
     private var signalSources: [DispatchSourceSignal] = []
 
     private var countdownTimer: Timer?
-    private var deadline: Date?
+    @Published private(set) var deadline: Date?
     private var monitorTimer: Timer?
     private var userActivityTimer: Timer?
     private var userActivityAssertionID: IOPMAssertionID = 0
@@ -2427,6 +2427,12 @@ final class AwakeManager: ObservableObject {
 
     @Published private(set) var activityAccepted: Bool?
     #if SKYLIGHT_TEST
+    // State for a still image only. Never start the power manager or schedule a timer.
+    func previewCountdown() {
+        isActive = true
+        remainingSeconds = 1799
+        deadline = Date().addingTimeInterval(1799)
+    }
     func previewActivity(_ accepted: Bool?) { activityAccepted = accepted }
     #endif
     var shouldPauseAutoLock: Bool { external.keepOn || profilePausesLock || profileKeepsDisplayOn ||

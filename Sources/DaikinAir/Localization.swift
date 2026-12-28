@@ -77,6 +77,7 @@ struct ChangelogRelease: Identifiable {
     let version: String
     let date: String
     let items: [ChangelogItem]
+    var localBuild = false
 
     var id: String { version }
 
@@ -94,6 +95,20 @@ struct ChangelogRelease: Identifiable {
     }
 
     static let all: [ChangelogRelease] = [
+        ChangelogRelease(version: "v4.0", date: "2026-12-28", items: [
+            ChangelogItem(tag: .added, zh: "首次启动时，引导会在屏幕中央打开。跟着动画试切刘海页面、点开示例任务，最后选择常用标签。可暂停、跳过，或从「设置 → 关于」重看。", en: "The tour opens in the center of the screen on first launch. Try switching notch pages, opening a sample task and choosing tabs. Pause, skip or replay it from Settings → About."),
+            ChangelogItem(tag: .added, zh: "菜单栏演示逐页展示查看 PM2.5 走势、开启常醒倒计时、查找活跃应用和对比账号额度。还可预览独立窗口、顶部把手和悬浮球。演示使用模拟数据。", en: "Follow the menu bar demos to inspect a PM2.5 reading, start an Awake timer, find active apps and compare quota across accounts. Preview the separate window, top handle and floating orb with sample data."),
+            ChangelogItem(tag: .added, zh: "无刘海屏幕可开启顶部把手。把指针停在屏幕最上边缘正中约半秒，面板就在当前屏幕展开。经过菜单栏或拖动文件时不会触发。", en: "Enable the top handle on a display without a notch. Rest the pointer at the center of the very top edge for about half a second to open the panel there. Menu bar use and file drags do not trigger it."),
+            ChangelogItem(tag: .added, zh: "在「设置 → 外观 → 刘海」开启悬浮球。点按展开，拖动可跨屏，位置会自动记住。右键可隐藏到明天或停用。还可让标志仅在本机 Codex 执行任务时旋转。", en: "Enable the orb in Settings → Appearance → Notch. Click to expand or drag across displays. Skylight remembers the position. Right-click to hide it for the day or disable it. The logo can rotate while local Codex tasks run."),
+            ChangelogItem(tag: .added, zh: "在 macOS 27.3 及以上可单独开启实时活动，显示任务数、本机额度、空气提醒和常醒倒计时。展示位置由系统决定。摘要不含对话原文、账号或设备名。", en: "On macOS 27.3 or later, opt into Live Activities for task counts, local quota, air alerts and Awake timers. macOS controls placement. Summaries exclude conversations, account names and device names."),
+            ChangelogItem(tag: .improved, zh: "刘海、顶部把手和悬浮球默认先显示 AI，也可选「空气」或「跟随任务」。外观设置分为状态栏、刘海和通用，触控板震动可单独关闭。", en: "The notch, top handle and orb open to AI by default. Choose Air or Follow Tasks instead. Appearance now groups menu bar, notch and general controls, including a separate haptics switch."),
+            ChangelogItem(tag: .improved, zh: "同时显示最多三条完整任务，滚动可看更多。运行、持续模式和休眠有不同标记。完成后显示距今时间，收到已读记录后移除。点按任务可回到 Codex 对应对话。", en: "See three complete tasks at a time and scroll for more. Running, persistent and sleeping tasks have distinct indicators. Completed tasks show how long ago they finished and disappear once marked read. Click a task to open its Codex conversation."),
+            ChangelogItem(tag: .improved, zh: "空气页将连接状态和更新时间放在一起，六项指标分三列对齐。需要留意的读数会泛起淡黄色呼吸光，开启「减弱动态效果」后保留静态高亮。", en: "Air shows the connection next to the timestamp and aligns six readings in three columns. Readings that need attention glow pale yellow. Reduce Motion keeps the highlight steady."),
+            ChangelogItem(tag: .improved, zh: "通过浏览器或设备代码登录 Codex 后即可添加账号，之后再改名、分组或贴标签。可按组和标签筛选。保留 Antigravity CLI 当前账号，移除依赖 CodexBar 的订阅入口。", en: "Add Codex accounts with browser or device-code sign-in. Rename, group, tag and filter them later. The current Antigravity CLI account remains supported. Integrations that required CodexBar have been removed."),
+            ChangelogItem(tag: .improved, zh: "每个账号单独设置刷新频率。升级保留已有频率和暂停状态，新账号默认仅在查看时刷新。自适应模式下，本机账号运行任务时更频繁地更新，其他账号按各自的用量变化调整。", en: "Each account has its own interval. Existing intervals and pauses carry over. New accounts refresh only while open. Adaptive refresh checks the local account more often during tasks. Other accounts adjust independently as their usage changes."),
+            ChangelogItem(tag: .added, zh: "状态栏可显示指定账号的 AI 剩余额度，沿用该账号的刷新频率。超过 10 分钟的读数带有「~」标记。未开启额度时，刘海只显示一行设置入口。", en: "Show a selected account’s remaining quota in the menu bar using its existing refresh schedule. A tilde marks readings older than ten minutes. When quota is off, the notch shows a one-line setup hint."),
+            ChangelogItem(tag: .fixed, zh: "恢复菜单栏小窗可拖动的玻璃滑块。修复双指横滑因惯性反复切页、任务悬停圆角被裁切等问题。点击悬浮球展开时不再重复震动，手动翻页仍可提供反馈。", en: "The draggable glass selector is back. Fixed trackpad momentum causing extra page changes and clipped hover highlights. Clicking the orb no longer adds a second haptic pulse. Manual page changes can still provide feedback.")
+        ]),
         ChangelogRelease(version: "v3.8", date: "2026-12-28", items: [
             ChangelogItem(tag: .added, zh: "「额度」按订阅查看剩余比例、重置时间和 Codex 重置卡。每项单独开启，支持 Codex、Antigravity CLI 和可选的 CodexBar 服务。", en: "Quota shows remaining usage, reset times and banked Codex resets. Connect Codex, Antigravity CLI or optional CodexBar providers individually."),
             ChangelogItem(tag: .added, zh: "可添加多个 Codex 账号，分别设置刷新频率、查看更新时间。自适应只在本机账号运行任务时加速，可开启低额度与消耗过快提醒。", en: "Add Codex accounts with separate intervals and update times. Adaptive speeds up for active local tasks only. Opt into low quota and rapid-use alerts."),

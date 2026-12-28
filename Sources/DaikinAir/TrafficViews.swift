@@ -12,6 +12,73 @@ private enum TrafficPalette {
     static let alertRed = Color(red: 0.92, green: 0.34, blue: 0.33)
 }
 
+struct TrafficSpeedSummary: View {
+    let download: Double
+    let upload: Double
+    let sparkPoints: [RealtimeSpeedPoint]
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(L10n.t("下载", "Down"), systemImage: "arrow.down")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(TrafficFormatter.speed(download))
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(TrafficPalette.download)
+                    .monospacedDigit()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Label(L10n.t("上传", "Up"), systemImage: "arrow.up")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(TrafficFormatter.speed(upload))
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundStyle(TrafficPalette.upload)
+                    .monospacedDigit()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        Chart(sparkPoints) { pt in
+            AreaMark(
+                x: .value("T", pt.id),
+                y: .value("Down", pt.downBps)
+            )
+            .interpolationMethod(.catmullRom)
+            .foregroundStyle(
+                LinearGradient(
+                    colors: [TrafficPalette.download.opacity(0.28), TrafficPalette.download.opacity(0.02)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            LineMark(
+                x: .value("T", pt.id),
+                y: .value("Down", pt.downBps),
+                series: .value("Direction", "Down")
+            )
+            .interpolationMethod(.catmullRom)
+            .foregroundStyle(TrafficPalette.download)
+            .lineStyle(StrokeStyle(lineWidth: 1.5))
+
+            LineMark(
+                x: .value("T", pt.id),
+                y: .value("Up", pt.upBps),
+                series: .value("Direction", "Up")
+            )
+            .interpolationMethod(.catmullRom)
+            .foregroundStyle(TrafficPalette.upload.opacity(0.9))
+            .lineStyle(StrokeStyle(lineWidth: 1.2))
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .frame(height: 52)
+    }
+}
+
 private struct TrafficAppIconView: View {
     let bundlePath: String
     let appID: String
@@ -281,63 +348,8 @@ struct TrafficDashboardView: View {
                     }
                 }
 
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label(L10n.t("下载", "Down"), systemImage: "arrow.down")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Text(TrafficFormatter.speed(traffic.liveDownloadBps))
-                            .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            .foregroundStyle(TrafficPalette.download)
-                            .monospacedDigit()
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label(L10n.t("上传", "Up"), systemImage: "arrow.up")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                        Text(TrafficFormatter.speed(traffic.liveUploadBps))
-                            .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            .foregroundStyle(TrafficPalette.upload)
-                            .monospacedDigit()
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                let sparkPoints = Array(traffic.globalLiveHistory.suffix(60))
-                Chart(sparkPoints) { pt in
-                    AreaMark(
-                        x: .value("T", pt.id),
-                        y: .value("Down", pt.downBps)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(
-                        LinearGradient(
-                            colors: [TrafficPalette.download.opacity(0.28), TrafficPalette.download.opacity(0.02)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    LineMark(
-                        x: .value("T", pt.id),
-                        y: .value("Down", pt.downBps)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(TrafficPalette.download)
-                    .lineStyle(StrokeStyle(lineWidth: 1.5))
-
-                    LineMark(
-                        x: .value("T", pt.id),
-                        y: .value("Up", pt.upBps)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(TrafficPalette.upload.opacity(0.9))
-                    .lineStyle(StrokeStyle(lineWidth: 1.2))
-                }
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .frame(height: 52)
+                TrafficSpeedSummary(download: traffic.liveDownloadBps, upload: traffic.liveUploadBps,
+                                    sparkPoints: Array(traffic.globalLiveHistory.suffix(60)))
             }
             .padding(12)
             .awakeCardSurface(cornerRadius: 13, style: cardStyle)

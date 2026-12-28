@@ -29,6 +29,11 @@ mkdir -p "$BUILD_DIR" "$MACOS_DIR" "$RESOURCES_DIR"
 
 mkdir -p "$STAGE_DIR/Contents/Library/LaunchDaemons"
 cp "$ROOT_DIR/Resources/$LABEL.plist" "$STAGE_DIR/Contents/Library/LaunchDaemons/"
+# The host stays compatible with macOS 13. Only the widget needs 27.3.
+if [[ ! -d "$(xcrun --show-sdk-path)/System/Library/Frameworks/ActivityKit.framework" ]]; then
+  echo "Building Skylight with Live Activities requires the macOS 27.3 SDK or newer." >&2
+  exit 1
+fi
 # 2. Build main Skylight Swift binary (Universal Binary)
 ARM_BIN="$BUILD_DIR/Skylight-arm64"
 X86_BIN="$BUILD_DIR/Skylight-x86_64"
@@ -75,6 +80,24 @@ done
 lipo -create -output "$HELPER_DST" "$BUILD_DIR/Lid-arm64" "$BUILD_DIR/Lid-x86_64"
 rm -f "$BUILD_DIR/Lid-arm64" "$BUILD_DIR/Lid-x86_64"
 
+widget="$STAGE_DIR/Contents/PlugIns/SkylightLive.appex"
+widget_src="$ROOT_DIR/Sources/IslandWidget"
+mkdir -p "$widget/Contents/MacOS"
+cp "$widget_src/Info.plist" "$widget/Contents/Info.plist"
+for key in CFBundleShortVersionString CFBundleVersion; do
+  value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$ROOT_DIR/Resources/Info.plist")"
+  /usr/libexec/PlistBuddy -c "Add :$key string $value" "$widget/Contents/Info.plist"
+done
+for arch in arm64 x86_64; do
+  swiftc -O -parse-as-library -application-extension -strict-concurrency=complete -warnings-as-errors \
+    -module-cache-path "$SWIFT_CACHE_DIR" -target "$arch-apple-macosx27.3" \
+    "$ROOT_DIR"/Sources/DaikinAir/Island{State,Details}.swift "$widget_src/IslandWidget.swift" \
+    -o "$BUILD_DIR/SkylightLive-$arch"
+done
+lipo -create -output "$widget/Contents/MacOS/SkylightLive" "$BUILD_DIR"/SkylightLive-{arm64,x86_64}
+rm -f "$BUILD_DIR"/SkylightLive-{arm64,x86_64}
+codesign --force --options runtime --sign "$SIGN_ID" --entitlements "$widget_src/Sandbox.entitlements" "$widget"
+
 clang -O2 -Wall -Wextra -mmacosx-version-min="$MIN_MACOS" \
   -arch arm64 -arch x86_64 \
   "$ROOT_DIR/Sources/Helper/skylight-pmset.c" \
@@ -87,6 +110,7 @@ for binary in "$EXECUTABLE" "$HELPER_DST" "$PMSET_DST"; do
 done
 
 cp "$ROOT_DIR/Resources/Info.plist" "$STAGE_DIR/Contents/Info.plist"
+cp -R "$ROOT_DIR/Resources/Guide" "$RESOURCES_DIR/"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 cp "$ROOT_DIR"/Resources/AppIcon-{night,pearl,breeze,sunrise}.png "$RESOURCES_DIR/"
 cp "$ROOT_DIR/Resources/Sponsor-Alipay.jpg" "$RESOURCES_DIR/Sponsor-Alipay.jpg"

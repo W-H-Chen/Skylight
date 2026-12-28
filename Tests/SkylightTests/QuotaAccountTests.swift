@@ -11,9 +11,12 @@ private func example(_ left: Double, _ time: Date, _ reset: Date? = nil, marker:
 
 @MainActor func testQuotaAccounts() async throws {
     testPolicy()
+    try testIntervalMigration()
+    try testLegacyAccounts()
     testAlertRules()
     try testHomeIsolation()
     try testProfileChannel()
+    try testDeviceLogin()
     try await testPool()
     try await testWake()
     await testAccountLifecycle()
@@ -22,13 +25,67 @@ private func example(_ left: Double, _ time: Date, _ reset: Date? = nil, marker:
     await testRemovalFence()
 }
 
+@MainActor private func testLegacyAccounts() throws {
+    let suite = "Skylight.OldProfiles." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let id = UUID(), draft = UUID()
+    let raw: [[String: Any]] = [
+        ["id": id.uuidString, "label": "Research", "connected": true, "enabled": false],
+        ["id": draft.uuidString, "label": "Pending", "connected": false, "enabled": true]
+    ]
+    let previous = Data(#"{"minutes":60,"includeOthers":false,"lowAlerts":false,"burnAlerts":false,"lowPercent":10,"burnPoints":10}"#.utf8)
+    defaults.set(try JSONSerialization.data(withJSONObject: raw), forKey: "quotaProfiles.v1")
+    defaults.set(previous, forKey: "quotaOptions.v1")
+    let monitor = QuotaMonitor(defaults: defaults, fetch: { _,_ in preconditionFailure() },
+                               read: { _ in preconditionFailure() }, listenForChanges: false)
+    precondition(monitor.profiles.map(\.id) == [id, draft] && monitor.targets.isEmpty)
+    precondition(monitor.profiles.allSatisfy { $0.hint == nil && $0.signedInAt == nil && !$0.enabled })
+    precondition(monitor.alias(.profile(id)) == "Research" && monitor.options.effectiveMinutes(for: .profile(id)) == 60)
+    precondition(monitor.options.effectiveMinutes(for: .codex) == 0 && monitor.options.effectiveMinutes(for: .profile(draft)) == 0)
+    monitor.organize(.profile(id), labels: .init(name: "Work", group: "Team", tags: ["Build"]))
+    precondition(monitor.options.effectiveMinutes(for: .profile(id)) == 60 && monitor.targets.isEmpty)
+    print("PASS: legacy profile IDs, names, disabled accounts, interrupted sign-ins and effective intervals survive upgrade")
+}
+
+private func testIntervalMigration() throws {
+    let suite = "Skylight.MockMigration." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let profiles = ["Inherited", "Paused", "Manual", "Custom"].map {
+        CodexProfile(id: UUID(), label: $0, connected: true, enabled: $0 != "Paused")
+    }
+    let unknown = UUID().uuidString
+    for (minutes, others, local, google) in [(-1, true, -1, -1), (1, true, 1, 5), (30, false, 30, 0), (0, true, 0, 0),
+                                            (1441, true, 0, 0)] {
+        defaults.removeObject(forKey: QuotaOptions.key)
+        let old: [String: Any] = [
+            "minutes": minutes, "includeOthers": others, "lowAlerts": true, "burnAlerts": false,
+            "lowPercent": 20, "burnPoints": 5,
+            "intervals": [profiles[2].id.uuidString: 0, profiles[3].id.uuidString: 37, "claude": 90, unknown: 15]
+        ]
+        defaults.set(try JSONSerialization.data(withJSONObject: old), forKey: "quotaOptions.v1")
+        let options = QuotaOptions.load(from: defaults, providers: [.codex, .antigravity], profiles: profiles)
+        precondition(options.effectiveMinutes(for: .codex) == local)
+        precondition(options.effectiveMinutes(for: .antigravity) == google)
+        precondition(profiles.map { options.effectiveMinutes(for: $0.target) } == [local, local, 0, 37])
+        precondition(options.lowAlerts && options.lowPercent == 20 && !options.burnAlerts && options.burnPoints == 5)
+        let extra = CodexProfile(id: UUID(), label: "New", connected: true, enabled: true)
+        let reloaded = QuotaOptions.load(from: defaults, providers: Set(QuotaProvider.allCases), profiles: profiles + [extra])
+        precondition(reloaded == options && reloaded.effectiveMinutes(for: extra.target) == 0)
+        let saved = String(decoding: defaults.data(forKey: QuotaOptions.key)!, as: UTF8.self)
+        precondition(!saved.contains("includeOthers") && !saved.contains("minutes") && !saved.contains(unknown) && !saved.contains("claude"))
+    }
+    print("PASS: v3.8 adaptive, fixed, off, invalid defaults and opt-outs migrate once without enrolling new accounts")
+}
+
 private func testPolicy() {
     var options = QuotaOptions()
-    precondition(!options.background && !options.wantsNotifications && !options.includeOthers)
-    options.minutes = 9999999
-    precondition(options.validated().minutes == 0)
-    options.minutes = -1
-    precondition(options.adaptive && options.background(for: .codex) && !options.background(for: .antigravity))
+    precondition(options.effectiveMinutes(for: .codex) == 0 && !options.wantsNotifications)
+    options.setInterval(9999999, for: .codex)
+    precondition(options.effectiveMinutes(for: .codex) == 0)
+    options.setInterval(-1, for: .codex)
+    precondition(options.effectiveMinutes(for: .codex) == -1 && options.effectiveMinutes(for: .antigravity) == 0)
     var state = ProviderState()
     var now = instant
     func receive(_ left: Double, _ reset: Date? = nil, active: Bool = false) {
@@ -38,7 +95,7 @@ private func testPolicy() {
         state.attempted = now
     }
     func deadline(_ running: Bool = false, provider: QuotaProvider = .codex, visible: Bool = false) -> Double? {
-        state.schedule.deadline(provider: provider, options: options, visible: visible,
+        state.schedule.deadline(provider: provider, minutes: options.effectiveMinutes(for: .current(provider)), visible: visible,
                                 running: running, state: state, now: now)?.timeIntervalSince(now)
     }
     receive(85)
@@ -73,11 +130,11 @@ private func testPolicy() {
     precondition(deadline(true) == 22)
     now.addTimeInterval(25)
     receive(80)
-    options.minutes = 17
+    options.setInterval(17, for: .codex)
     precondition(deadline(true) == 1020 && deadline() == 1020)
-    options.minutes = 1
+    options.setInterval(1, for: .codex)
     precondition(deadline(provider: .antigravity) == nil)
-    options.includeOthers = true
+    options.setInterval(5, for: .antigravity)
     precondition(deadline(provider: .antigravity) == 300)
     state.error = .signIn
     precondition(deadline() == nil && deadline(visible: true) == 300)
@@ -201,6 +258,52 @@ private let greeting = #"""
 
 private func mockChannel(_ commands: String, home: URL?) throws -> CodexChannel {
     try CodexChannel(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", greeting + commands], home: home)
+}
+
+private func testDeviceLogin() throws {
+    let home = try tempFolder()
+    defer { try? FileManager.default.removeItem(at: home) }
+    let url = "https://auth.openai.com/codex/device"
+    for invalid in [url + "?next=bad", url + "#bad", "http://auth.openai.com/codex/device",
+                    "https://auth.openai.com.fake.invalid/codex/device", "https://user@auth.openai.com/codex/device"] {
+        precondition(CodexDevicePrompt(url: invalid, code: "TEST-CODE") == nil)
+    }
+    for invalid in ["", "test", "A-12-345\n", "bad <code>", String(repeating: "X", count: 100)] {
+        precondition(CodexDevicePrompt(url: url, code: invalid) == nil)
+    }
+    let handoff = #"""
+        IFS= read -r login || exit 12
+        test "$login" = '{"method":"account/login/start","params":{"type":"chatgptDeviceCode"},"id":2}' || exit 13
+        printf '%s\n' '{"id":2,"result":{"type":"chatgptDeviceCode","loginId":"abc","verificationUrl":"\#(url)","userCode":"TEST-CODE"}}'
+        """# + "\n"
+    let client = try mockChannel(handoff + #"""
+        printf '%s\n' '{"method":"account/login/completed","params":{"loginId":"other","success":false}}'
+        printf '%s\n' '{"method":"account/login/completed","params":{"loginId":"abc","success":true}}'
+        IFS= read -r profile || exit 14
+        test "$profile" = '{"method":"account/read","params":{"refreshToken":false},"id":3}' || exit 15
+        printf '%s\n' '{"id":3,"result":{"account":{"type":"chatgpt","email":"alexandra@example.invalid","planType":"plus"}}}'
+        """#, home: home)
+    defer { client.close() }
+    try client.initialize(cancelled: { false })
+    var shown = 0
+    try client.login(method: .deviceCode, timeout: 1, cancelled: { false }, present: { prompt in
+        shown += 1
+        precondition(prompt.code == "TEST-CODE" && CodexDevicePrompt.page.absoluteString == url)
+    }, open: { _ in preconditionFailure() })
+    let hint = try client.maskedHint(cancelled: { false })
+    precondition(shown == 1 && hint == "al•••a@…")
+    precondition(CodexProfile.maskedHint("ab@example.invalid") == "a•••@…")
+    for invalid in ["a@example.invalid", "not-an-address", "x@y@z", "a b@example.invalid"] {
+        precondition(CodexProfile.maskedHint(invalid) == nil && CodexProfile.checkedHint(invalid) == nil)
+    }
+    let invalid = try mockChannel(handoff.replacingOccurrences(of: "auth.openai.com", with: "other.invalid") + "read cancel", home: home)
+    defer { invalid.close() }
+    try invalid.initialize(cancelled: { false })
+    expectFailure(.signInFailed) {
+        try invalid.login(method: .deviceCode, timeout: 1, cancelled: { false }, present: { _ in preconditionFailure() },
+                          open: { _ in preconditionFailure() })
+    }
+    print("PASS: device sign-in RPC, trusted verification page, matching event, masked hint and no token refresh")
 }
 
 private func testProfileChannel() throws {
@@ -327,26 +430,49 @@ private func testPool() async throws {
     let monitor = QuotaMonitor(defaults: defaults, fetch: { input, _ in
         let n = input.target.profileID?.hashValue ?? 0
         return .success(example(input.target == .codex ? 88 : 13, Date(), marker: n))
-    }, read: { _ in .ready([]) }, accountRunner: { action, id, stop in
-        if action == .signIn {
+    }, read: { _ in .ready([]) }, accountRunner: { action, id, stop, present in
+        if action.isLogin {
+            if action == .signIn(.deviceCode) {
+                present(CodexDevicePrompt(url: CodexDevicePrompt.page.absoluteString, code: "TEST-CODE")!)
+            }
             logins.withLock { $0.append(id) }
             for _ in 0..<100 where hold.withLock({ $0 }) && !stop() { usleep(5000) }
             // Simulate a callback arriving after cancellation.
         } else { removed.withLock { $0.append(id) } }
-        return .success(())
+        return .success(CodexProfile.maskedHint("alexandra@example.invalid"))
     }, listenForChanges: false)
     monitor.setVisible(.menu, true)
     monitor.setEnabled(.codex, true)
-    let first = monitor.addProfile(label: "A")!
+    let first = monitor.addProfile()!
     await eventually { monitor.states[.profile(first)]?.snapshot != nil && monitor.states[.codex]?.snapshot != nil }
-    precondition(monitor.addProfile(label: "a") == nil && monitor.addProfile(label: "local account") == nil)
-    let second = monitor.addProfile(label: "B")!
+    monitor.organize(.profile(first), labels: .init(name: "A"))
+    precondition(!monitor.canUse(.init(name: "a"), for: .codex))
+    precondition(!monitor.canUse(.init(name: "local account"), for: .profile(first)))
+    let second = monitor.addProfile()!
     await eventually { monitor.states[.profile(second)]?.snapshot != nil }
     precondition(monitor.targets == [.codex, .profile(first), .profile(second)])
     precondition(monitor.states[.codex]?.snapshot?.ordinary.first?.remaining == 88)
     precondition(monitor.states[.profile(second)]?.snapshot?.ordinary.first?.remaining == 13)
-    monitor.rename(second, label: "Renamed")
+    precondition(monitor.profiles.allSatisfy { !$0.label.isEmpty && $0.signedInAt != nil })
+    precondition(monitor.profiles[0].label != monitor.profiles[1].label)
+    let tags = AccountLabels.parse(name: " Renamed ", group: " Work ", tags: "#Docs, Data，docs、 Review ")!
+    precondition(tags.name == "Renamed" && tags.group == "Work" && tags.tags == ["Docs", "Data", "Review"])
+    precondition(AccountLabels.parse(name: "", group: "", tags: "") == AccountLabels())
+    precondition(AccountLabels.parse(name: "", group: "name@domain.invalid", tags: "") == nil)
+    precondition(AccountLabels.parse(name: "", group: "", tags: "1,2,3,4,5,6,7") == nil)
+    precondition(AccountLabels.parse(name: "", group: "", tags: "token-123") == nil)
+    monitor.organize(.profile(second), labels: tags)
+    monitor.organize(.codex, labels: .init(name: "Laptop", group: "work", tags: ["Docs"]))
+    precondition(monitor.filters.count == 4)
+    precondition(monitor.matching(.group("Work")) == [.codex, .profile(second)])
+    precondition(monitor.matching(.tag("data")) == [.profile(second)])
+    precondition(monitor.matching(.tag("Docs")) == [.codex, .profile(second)])
+    precondition(monitor.matching(.tag("Deleted")) == monitor.targets)
+    precondition(!monitor.canUse(.init(name: "laptop"), for: .profile(second)))
     monitor.setProfile(second, enabled: false)
+    monitor.manage(.signIn(.browser), id: second)
+    await eventually { monitor.managing == nil }
+    precondition(!monitor.profiles[1].enabled && monitor.labels(for: .profile(second)) == tags)
     precondition(monitor.states[.profile(second)] == nil)
     monitor.setEnabled(.codex, false)
     precondition(monitor.targets == [.profile(first)] && monitor.states[.codex] == nil)
@@ -357,18 +483,25 @@ private func testPool() async throws {
     precondition(removed.withLock { $0 } == [first] && monitor.profiles.count == 1)
     monitor.setProfile(second, enabled: true)
     hold.withLock { $0 = true }
-    let third = monitor.addProfile(label: "Interrupted")!
-    await eventually { logins.withLock { $0.contains(third) } }
-    monitor.cancelLogin()
+    let third = monitor.addProfile(method: .deviceCode)!
+    await eventually { logins.withLock { $0.contains(third) } && monitor.devicePrompt != nil }
+    precondition(monitor.addProfile() == nil)
+    monitor.pause("display", true)
+    precondition(monitor.devicePrompt == nil && monitor.managing == nil && monitor.addProfile() == nil)
+    monitor.pause("display", false)
     hold.withLock { $0 = false }
     await eventually { monitor.states[.profile(second)]?.snapshot != nil }
     precondition(monitor.targets == [.profile(second)])
     let saved = QuotaMonitor(defaults: defaults, fetch: { _,_ in preconditionFailure() }, listenForChanges: false)
     precondition(saved.alias(.profile(second)) == "Renamed" && saved.targets == [.profile(second)])
     precondition(!saved.profiles[1].connected && !saved.profiles[1].enabled)
-    precondition(Set(defaults.persistentDomain(forName: name)!.keys).isSubset(of: ["quotaProviders", "quotaProfiles.v1"]))
+    precondition(saved.labels(for: .profile(second)) == tags && saved.alias(.codex) == "Laptop")
+    precondition(saved.devicePrompt == nil && saved.localLabels.group == "work")
+    precondition(saved.profiles.first?.hint == "al•••a@…" && saved.profiles.last?.hint == nil)
+    precondition(Set(defaults.persistentDomain(forName: name)!.keys).isSubset(of: ["quotaProviders", "quotaProfiles.v1", "quotaLocalLabels.v1"]))
     let metadata = String(decoding: defaults.data(forKey: "quotaProfiles.v1")!, as: UTF8.self)
-    precondition(!metadata.contains("token") && !metadata.contains("email") && !metadata.contains("remaining"))
+    precondition(!metadata.contains("alexandra") && !metadata.contains("example.invalid"))
+    precondition(!metadata.contains("token") && !metadata.contains("email") && !metadata.contains("remaining") && !metadata.contains("TEST-CODE"))
     monitor.setVisible(.menu, false)
     print("PASS: two managed accounts and local login, rename, pause, remove, interrupted login, relaunch and metadata-only preferences")
 }
@@ -395,7 +528,7 @@ private func testPool() async throws {
     monitor.setEnabled(.antigravity, true)
     monitor.setDetails(true)
     precondition(calls.withLock { $0.isEmpty } && reads.withLock { $0.isEmpty })
-    monitor.changeOptions { $0.minutes = -1; $0.lowAlerts = true }
+    monitor.changeOptions { $0.setInterval(-1, for: .codex); $0.lowAlerts = true }
     await eventually { monitor.localBusy && notifications.withLock { !$0.isEmpty } }
     precondition(!monitor.needsQuota && monitor.activity == nil)
     precondition(reads.withLock { $0 == [false] } && calls.withLock { $0 == [.codex] })
@@ -416,7 +549,7 @@ private func testPool() async throws {
     monitor.pause("sleep", false)
     await eventually { monitor.states[.codex]?.snapshot != nil }
     precondition(notifications.withLock { $0.count == 1 })
-    monitor.changeOptions { $0.minutes = 37; $0.includeOthers = true }
+    monitor.changeOptions { $0.setInterval(37, for: .codex); $0.setInterval(37, for: .antigravity) }
     await eventually { monitor.states[.antigravity]?.snapshot != nil }
     precondition(!monitor.localBusy)
     let fixed = monitor.nextRefresh(.codex, now: Date())!
@@ -430,7 +563,11 @@ private func testPool() async throws {
     monitor.pause("session", false)
     monitor.pause("display", false)
     precondition(monitor.nextRefresh(.codex, now: Date()) == fixed && calls.withLock { $0.count } == count)
-    monitor.changeOptions { $0.minutes = 0; $0.lowAlerts = false }
+    monitor.changeOptions {
+        $0.setInterval(0, for: .codex)
+        $0.setInterval(0, for: .antigravity)
+        $0.lowAlerts = false
+    }
     precondition(monitor.nextRefresh(.codex, now: Date()) == nil && !monitor.options.wantsNotifications)
     let preferences = QuotaMonitor(defaults: defaults, fetch: { _,_ in preconditionFailure() },
                                    permission: { _ in false }, delivery: { _,_,_ in preconditionFailure() }, listenForChanges: false)
@@ -459,16 +596,16 @@ private func testPool() async throws {
         return .ready([CodexActivity(id: "active", start: instant, updated: instant, step: .working,
                                     title: nil, progress: nil)])
     }
-    let monitor = QuotaMonitor(defaults: defaults, fetch: fetch, read: read, accountRunner: { _,_,_ in .success(()) },
+    let monitor = QuotaMonitor(defaults: defaults, fetch: fetch, read: read, accountRunner: { _,_,_,_ in .success(nil) },
                                listenForChanges: false)
     precondition(monitor.options.lowPercent == 15 && monitor.options.burnPoints == 5)
     monitor.setEnabled(.codex, true)
     monitor.setEnabled(.antigravity, true)
-    let a = monitor.addProfile(label: "Idle")!
+    let a = monitor.addProfile()!
     await eventually { monitor.managing == nil }
-    let b = monitor.addProfile(label: "Hourly")!
+    let b = monitor.addProfile()!
     await eventually { monitor.managing == nil }
-    let c = monitor.addProfile(label: "On demand")!
+    let c = monitor.addProfile()!
     await eventually { monitor.managing == nil }
     let idle = QuotaTarget.profile(a), hourly = QuotaTarget.profile(b), manual = QuotaTarget.profile(c)
     monitor.setInterval(0, for: manual)
@@ -479,9 +616,9 @@ private func testPool() async throws {
     await eventually { !monitor.fetching }
     precondition(Set(requests.withLock { $0.map(\.target) }) == [idle, hourly])
     precondition(reads.withLock { $0 == 0 } && !monitor.localBusy)
-    precondition(monitor.options.override(for: hourly) == 60 && monitor.options.override(for: .antigravity) == nil)
+    precondition(monitor.options.effectiveMinutes(for: hourly) == 60 && monitor.options.effectiveMinutes(for: .antigravity) == 0)
     let initial = monitor.states[idle]?.schedule
-    monitor.changeOptions { $0.minutes = -1 }
+    monitor.setInterval(-1, for: .codex)
     await eventually { monitor.localBusy && !monitor.fetching }
     func delay(_ target: QuotaTarget) -> TimeInterval {
         let now = Date()
@@ -500,7 +637,7 @@ private func testPool() async throws {
     precondition(delay(.codex) == 5 && (300...302).contains(delay(idle)) && delay(hourly) == 3600)
     precondition(delay(manual) == 180)
     monitor.setVisible(.window, false)
-    monitor.rename(b, label: "New hourly")
+    monitor.organize(.profile(b), labels: .init(name: "New hourly", group: "Project", tags: ["Build"]))
     monitor.setProfile(b, enabled: false)
     precondition(delay(hourly) == -1)
     monitor.setProfile(b, enabled: true)
@@ -510,27 +647,27 @@ private func testPool() async throws {
     precondition(!monitor.localBusy && delay(.codex) == 37 * 60 && monitor.states[idle]?.schedule == initial)
     monitor.setInterval(7, for: .antigravity)
     precondition(delay(.antigravity) == 420 && delay(manual) == -1)
-    monitor.setInterval(nil, for: .antigravity)
+    monitor.setInterval(0, for: .antigravity)
     monitor.setInterval(-1, for: .codex)
     await eventually { monitor.localBusy }
-    monitor.changeOptions { $0.minutes = 0 }
+    monitor.setInterval(0, for: manual)
     precondition(delay(.codex) == 5 && delay(.antigravity) == -1)
     monitor.pause("quit", true)
     requests.withLock { $0.removeAll() }
-    let restored = QuotaMonitor(defaults: defaults, fetch: fetch, read: read, accountRunner: { _,_,_ in .success(()) },
+    let restored = QuotaMonitor(defaults: defaults, fetch: fetch, read: read, accountRunner: { _,_,_,_ in .success(nil) },
                                 listenForChanges: false)
     await eventually { restored.localBusy && !restored.fetching }
     precondition(Set(requests.withLock { $0.map(\.target) }) == [.codex, idle, hourly])
     precondition(restored.options == monitor.options && restored.alias(hourly) == "New hourly")
-    restored.setInterval(nil, for: .codex)
+    restored.setInterval(0, for: .codex)
     precondition(restored.nextRefresh(.codex, now: Date()) == nil && !restored.localBusy)
     restored.manage(.remove, id: b)
     await eventually { restored.managing == nil }
-    precondition(restored.options.override(for: hourly) == nil && restored.options.override(for: idle) == -1)
-    let encoded = String(decoding: defaults.data(forKey: "quotaOptions.v1")!, as: UTF8.self)
+    precondition(restored.options.effectiveMinutes(for: hourly) == 0 && restored.options.effectiveMinutes(for: idle) == -1)
+    let encoded = String(decoding: defaults.data(forKey: QuotaOptions.key)!, as: UTF8.self)
     precondition(!encoded.contains(b.uuidString) && !encoded.contains("Idle") && !encoded.contains("New hourly"))
     restored.pause("quit", true)
-    print("PASS: local-only task cadence, independent adaptive/fixed/visible profiles, inherited intervals, migration, relaunch and cleanup")
+    print("PASS: local-only task cadence, independent adaptive/fixed/visible profiles, migration, relaunch and cleanup")
 }
 
 @MainActor private func testRemovalFence() async {
@@ -545,12 +682,12 @@ private func testPool() async throws {
         usleep(100000)
         phase.withLock { $0 = 2 }
         return .success(example(95, Date()))
-    }, read: { _ in .ready([]) }, accountRunner: { action, _, _ in
+    }, read: { _ in .ready([]) }, accountRunner: { action, _, _, _ in
         if action == .remove { phase.withLock { precondition($0 == 2); $0 = 3 } }
-        return .success(())
+        return .success(nil)
     }, listenForChanges: false)
     monitor.setVisible(.menu, true)
-    let id = monitor.addProfile(label: "Removing")!
+    let id = monitor.addProfile()!
     await eventually { phase.withLock { $0 == 1 } }
     monitor.manage(.remove, id: id)
     await eventually { monitor.managing == nil }

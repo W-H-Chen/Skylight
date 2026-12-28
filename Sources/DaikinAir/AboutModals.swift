@@ -382,19 +382,24 @@ private struct ChangelogModalView: View {
                                 .foregroundStyle(.secondary.opacity(0.8))
                                 .monospacedDigit()
                             Spacer()
-                            Button {
-                                NSWorkspace.shared.open(release.releaseURL)
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text(L10n.t("详情", "Details"))
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(.system(size: 11))
+                            if release.localBuild {
+                                Text(L10n.t("本地构建", "Local build"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Button {
+                                    NSWorkspace.shared.open(release.releaseURL)
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Text(L10n.t("详情", "Details"))
+                                        Image(systemName: "arrow.up.right.square")
+                                            .font(.system(size: 11))
+                                    }
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
                                 }
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                                .buttonStyle(.plain)
+                                .help(release.releaseURL.absoluteString)
                             }
-                            .buttonStyle(.plain)
-                            .help(release.releaseURL.absoluteString)
                         }
 
                         VStack(alignment: .leading, spacing: 7) {

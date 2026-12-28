@@ -6,6 +6,62 @@ Skylight brings air quality, Awake, network traffic and AI quotas to the macOS m
 
 ---
 
+## [v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0) · Build 71 · 2026-12-28
+
+可从 v3.8 直接升级。已有用户可在「设置 → 关于 → 新手引导」中查看新功能。
+
+### 从菜单栏到桌面
+
+- **新手引导**　首次启动时，引导会在屏幕中央打开。跟着动画试切刘海页面、点开示例任务，最后选择常用标签。可暂停、跳过，或从「设置 → 关于」重看。
+- **操作演示**　菜单栏演示逐页展示查看 PM2.5 走势、开启常醒倒计时、查找活跃应用和对比账号额度。还可预览独立窗口、顶部把手和悬浮球。演示使用模拟数据。
+- **多屏使用**　无刘海屏幕可开启顶部把手。把指针停在屏幕最上边缘正中约半秒，面板就在当前屏幕展开。经过菜单栏或拖动文件时不会触发。
+- **水晶悬浮球**　在「设置 → 外观 → 刘海」开启悬浮球。点按展开，拖动可跨屏，位置会自动记住。右键可隐藏到明天或停用。还可让标志仅在本机 Codex 执行任务时旋转。
+- **实时活动**　在 macOS 27.3 及以上可单独开启实时活动，显示任务数、本机额度、空气提醒和常醒倒计时。展示位置由系统决定。摘要不含对话原文、账号或设备名。
+
+### 刘海、空气和 Codex 任务
+
+- **面板首页**　刘海、顶部把手和悬浮球默认先显示 AI，也可选「空气」或「跟随任务」。外观设置分为状态栏、刘海和通用，触控板震动可单独关闭。
+- **任务列表**　同时显示最多三条完整任务，滚动可看更多。运行、持续模式和休眠有不同标记。完成后显示距今时间，收到已读记录后移除。点按任务可回到 Codex 对应对话。
+- **空气提醒**　空气页将连接状态和更新时间放在一起，六项指标分三列对齐。需要留意的读数会泛起淡黄色呼吸光，开启「减弱动态效果」后保留静态高亮。
+- **切换与触觉**　恢复菜单栏小窗可拖动的玻璃滑块。修复双指横滑因惯性反复切页、任务悬停圆角被裁切等问题。点击悬浮球展开时不再重复震动，手动翻页仍可提供反馈。
+
+### 订阅与额度
+
+- **账号管理**　通过浏览器或设备代码登录 Codex 后即可添加账号，之后再改名、分组或贴标签。可按组和标签筛选。保留 Antigravity CLI 当前账号，移除依赖 CodexBar 的订阅入口。
+- **额度刷新**　每个账号单独设置刷新频率。升级保留已有频率和暂停状态，新账号默认仅在查看时刷新。自适应模式下，本机账号运行任务时更频繁地更新，其他账号按各自的用量变化调整。
+- **状态栏**　状态栏可显示指定账号的 AI 剩余额度，沿用该账号的刷新频率。超过 10 分钟的读数带有「~」标记。未开启额度时，刘海只显示一行设置入口。
+
+**兼容性**　支持 macOS 13 及以上、Apple Silicon 和 Intel。应用采用临时签名，未经 Apple 公证。实时活动需要系统允许并成功注册扩展。顶部把手和悬浮球可独立使用。
+
+### English
+
+Upgrade directly from v3.8. Existing users can replay the tour in **Settings → About → Getting Started**.
+
+#### Menu bar and desktop
+
+- **Getting started** · The tour opens in the center of the screen on first launch. Try switching notch pages, opening a sample task and choosing tabs. Pause, skip or replay it from Settings → About.
+- **Guided demos** · Follow the menu bar demos to inspect a PM2.5 reading, start an Awake timer, find active apps and compare quota across accounts. Preview the separate window, top handle and floating orb with sample data.
+- **Multiple displays** · Enable the top handle on a display without a notch. Rest the pointer at the center of the very top edge for about half a second to open the panel there. Menu bar use and file drags do not trigger it.
+- **Crystal Orb** · Enable the orb in Settings → Appearance → Notch. Click to expand or drag across displays. Skylight remembers the position. Right-click to hide it for the day or disable it. The logo can rotate while local Codex tasks run.
+- **Live Activities** · On macOS 27.3 or later, opt into Live Activities for task counts, local quota, air alerts and Awake timers. macOS controls placement. Summaries exclude conversations, account names and device names.
+
+#### Notch, air and Codex tasks
+
+- **First page** · The notch, top handle and orb open to AI by default. Choose Air or Follow Tasks instead. Appearance now groups menu bar, notch and general controls, including a separate haptics switch.
+- **Task list** · See three complete tasks at a time and scroll for more. Running, persistent and sleeping tasks have distinct indicators. Completed tasks show how long ago they finished and disappear once marked read. Click a task to open its Codex conversation.
+- **Air alerts** · Air shows the connection next to the timestamp and aligns six readings in three columns. Readings that need attention glow pale yellow. Reduce Motion keeps the highlight steady.
+- **Navigation and haptics** · The draggable glass selector is back. Fixed trackpad momentum causing extra page changes and clipped hover highlights. Clicking the orb no longer adds a second haptic pulse. Manual page changes can still provide feedback.
+
+#### Subscriptions and quota
+
+- **Account management** · Add Codex accounts with browser or device-code sign-in. Rename, group, tag and filter them later. The current Antigravity CLI account remains supported. Integrations that required CodexBar have been removed.
+- **Quota refresh** · Each account has its own interval. Existing intervals and pauses carry over. New accounts refresh only while open. Adaptive refresh checks the local account more often during tasks. Other accounts adjust independently as their usage changes.
+- **Menu bar** · Show a selected account’s remaining quota in the menu bar using its existing refresh schedule. A tilde marks readings older than ten minutes. When quota is off, the notch shows a one-line setup hint.
+
+**Compatibility** · macOS 13 or later, Apple Silicon and Intel. The app is ad-hoc signed and has not been notarized by Apple. Live Activities require the system to register and allow the extension. The orb and top handle work independently.
+
+---
+
 ## [v3.8](https://github.com/W-H-Chen/Skylight/releases/tag/v3.8) · Build 50 · 2026-12-28
 
 从 v3.5 可直接升级。下方的 [v3.7](#v3-7) 和 [v3.6](#v3-6) 是中间构建，相关功能随 v3.8 首次公开发布。

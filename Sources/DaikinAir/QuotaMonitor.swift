@@ -16,7 +16,7 @@ struct ProviderState: Equatable, Sendable {
         guard !running else { return false }
         guard let attempted else { return true }
         if forced { return attempted.timeIntervalSince(now) > 5 || now.timeIntervalSince(attempted) >= 10 }
-        return schedule.deadline(provider: snapshot?.provider ?? .codex, options: .init(), visible: true,
+        return schedule.deadline(provider: snapshot?.provider ?? .codex, minutes: 0, visible: true,
                                  running: false, state: self, now: now).map { $0 <= now } ?? false
     }
 }
@@ -25,28 +25,38 @@ struct ProviderState: Equatable, Sendable {
 /// Only provider choices, aliases, opaque profile IDs and preferences persist.
 @MainActor
 final class QuotaMonitor: ObservableObject {
-    enum Surface { case menu, window, air, ai }
+    enum Surface { case menu, window, air, ai, orbAir, orbAI }
     typealias Fetch = @Sendable (QuotaRequest, @escaping @Sendable () -> Bool) -> Result<QuotaSnapshot, QuotaFailure>
     typealias Read = @Sendable (Bool) -> ActivityRead
-    typealias AccountRunner = @Sendable (CodexAccountAction, UUID, @escaping @Sendable () -> Bool) -> Result<Void, QuotaFailure>
+    typealias AccountRunner = @Sendable (CodexAccountAction, UUID, @escaping @Sendable () -> Bool,
+                                         @escaping @Sendable (CodexDevicePrompt) -> Void) -> Result<String?, QuotaFailure>
     typealias Permission = @Sendable (Bool) async -> Bool
     typealias Delivery = @Sendable (QuotaNotice, String, String) async -> Bool
 
     @Published private(set) var enabled: Set<QuotaProvider>
     @Published private(set) var states: [QuotaTarget: ProviderState] = [:]
     @Published private(set) var profiles: [CodexProfile]
+    @Published private(set) var localLabels: AccountLabels
+    @Published private(set) var devicePrompt: CodexDevicePrompt?
     @Published private(set) var profileIssues: [UUID: QuotaFailure] = [:]
     @Published private(set) var managing: UUID?
     @Published private(set) var accountAction: CodexAccountAction?
     @Published private(set) var options: QuotaOptions
     @Published private(set) var notificationsBlocked = false
     @Published private(set) var activity: ActivityRead?
+    // Air only needs a count. Do not present its anonymous sample as a
+    // second version of the AI page while a requested detail read is pending.
+    @Published private var awaitingDetails = false
+    var dashboardActivity: ActivityRead? { awaitingDetails ? nil : activity }
     @Published private(set) var activityEnabled: Bool
     @Published private(set) var showDetails: Bool
     @Published private(set) var suspended = false
     @Published private(set) var refreshLocked = false
     @Published private(set) var localBusy = false
     @Published private(set) var displayTime = Date()
+    @Published private(set) var islandCounts = IslandCounts()
+    private var islandMonitoring = false
+    private var orbMotionMonitoring = false
     private var surfaces: Set<Surface> = []
     private var pauses: Set<String> = []
     private var screenOff = false
@@ -63,7 +73,7 @@ final class QuotaMonitor: ObservableObject {
     private var wakeRequested: Date?
     private var sequence = 0
     private let fetch: Fetch
-    private let read: Read
+    private let read: Read?
     private let accountRunner: AccountRunner
     private let permission: Permission
     private let delivery: Delivery
@@ -92,8 +102,8 @@ final class QuotaMonitor: ObservableObject {
     }
 
     init(defaults: UserDefaults = .standard, fetch: Fetch? = nil,
-         read: @escaping Read = { CodexActivityReader.read(details: $0) },
-         accountRunner: @escaping AccountRunner = { CodexAccounts.run($0, id: $1, cancelled: $2) },
+         read: Read? = nil,
+         accountRunner: @escaping AccountRunner = { CodexAccounts.run($0, id: $1, cancelled: $2, present: $3) },
          permission: @escaping Permission = { await QuotaNotifications.available(request: $0) },
          delivery: @escaping Delivery = { await QuotaNotifications.deliver($0, label: $1, key: $2) },
          listenForChanges: Bool = true) {
@@ -104,18 +114,22 @@ final class QuotaMonitor: ObservableObject {
         self.permission = permission
         self.delivery = delivery
         self.listenForChanges = listenForChanges
-        enabled = Set((defaults.stringArray(forKey: "quotaProviders") ?? []).compactMap(QuotaProvider.init(rawValue:)))
-        let saved = defaults.data(forKey: "quotaOptions.v1").flatMap { try? JSONDecoder().decode(QuotaOptions.self, from: $0) }
+        let enabled = Set((defaults.stringArray(forKey: "quotaProviders") ?? []).compactMap(QuotaProvider.init(rawValue:)))
         let accounts = defaults.data(forKey: "quotaProfiles.v1").flatMap { try? JSONDecoder().decode([CodexProfile].self, from: $0) } ?? []
         var seen = Set<UUID>()
-        profiles = accounts.filter { seen.insert($0.id).inserted }.map {
-            let name = CodexProfile.cleaned($0.label)
-            return CodexProfile(id: $0.id, label: name.isEmpty ? "Codex" : name,
-                                connected: $0.connected, enabled: $0.connected && $0.enabled)
+        let profiles = accounts.filter { seen.insert($0.id).inserted }.map { saved -> CodexProfile in
+            var profile = saved
+            profile.labels = saved.labels.validated
+            if profile.label.isEmpty { profile.label = "Codex" }
+            profile.hint = CodexProfile.checkedHint(saved.hint)
+            profile.enabled = saved.connected && saved.enabled
+            return profile
         }
-        var restored = saved?.validated() ?? QuotaOptions()
-        restored.retainProfiles(seen)
-        options = restored
+        localLabels = defaults.data(forKey: "quotaLocalLabels.v1")
+            .flatMap { try? JSONDecoder().decode(AccountLabels.self, from: $0) }?.validated ?? AccountLabels()
+        self.enabled = enabled
+        self.profiles = profiles
+        options = QuotaOptions.load(from: defaults, providers: enabled, profiles: profiles)
         let localActivity = defaults.object(forKey: "codexActivity") as? Bool ?? true
         activityEnabled = localActivity
         showDetails = localActivity && defaults.bool(forKey: "codexActivityText")
@@ -169,19 +183,60 @@ final class QuotaMonitor: ObservableObject {
         return list
     }
     var fetching: Bool { states.values.contains { $0.running } }
-    var needsQuota: Bool { !suspended && !screenOff && !surfaces.isDisjoint(with: [.menu, .window, .ai]) }
+    var needsQuota: Bool { !suspended && !screenOff && !surfaces.isDisjoint(with: [.menu, .window, .ai, .orbAI]) }
     var needsActivity: Bool { !suspended && !screenOff && activityEnabled && !surfaces.isEmpty }
     // Activity comes from the default local Codex home. A separate sign-in
     // never inherits this signal, even if its quota changes at the same time.
     var adaptsToTasks: Bool { enabled.contains(.codex) && options.effectiveMinutes(for: .codex) == -1 && activityEnabled }
-    private var backgroundActivity: Bool { !suspended && adaptsToTasks }
+    // The orb and Live Activities share one anonymous local sample. Neither
+    // counts as an open dashboard or grants access to task text.
+    private var summaryObserving: Bool { (islandMonitoring || orbMotionMonitoring) && activityEnabled && !suspended && !screenOff }
+    private var backgroundActivity: Bool { !suspended && (adaptsToTasks || summaryObserving) }
+
+    func observeOrbMotion(_ enabled: Bool) {
+        guard orbMotionMonitoring != enabled else { return }
+        let wasReading = readingAllowed
+        orbMotionMonitoring = enabled
+        if enabled && !wasReading { lastActivity = nil }
+        update()
+    }
+
+    func observeIsland(_ enabled: Bool) {
+        guard islandMonitoring != enabled else { return }
+        islandMonitoring = enabled
+        if enabled { lastActivity = nil }
+        update()
+    }
     private func running(_ target: QuotaTarget) -> Bool { target == .codex && localBusy && adaptsToTasks }
     private var visibleQuota: Bool { needsQuota && notchDelay == nil }
     private var readingAllowed: Bool { needsActivity || backgroundActivity }
 
+    func labels(for target: QuotaTarget) -> AccountLabels {
+        if target == .codex { return localLabels }
+        return profiles.first { $0.id == target.profileID }?.labels ?? AccountLabels()
+    }
+
     func alias(_ target: QuotaTarget) -> String? {
-        if let id = target.profileID { return profiles.first { $0.id == id }?.label }
+        guard target.provider == .codex else { return nil }
+        let name = labels(for: target).name
+        if !name.isEmpty { return name }
         return target == .codex ? L10n.t("本机账号", "Local account") : nil
+    }
+
+    var filters: [AccountFilter] {
+        var choices: [AccountFilter] = []
+        for filter in targets.flatMap({ labels(for: $0).filters }) where !choices.contains(where: filter.matches) {
+            choices.append(filter)
+        }
+        return choices.sorted { a, b in
+            a.isGroup != b.isGroup ? a.isGroup : a.title.localizedStandardCompare(b.title) == .orderedAscending
+        }
+    }
+
+    func matching(_ filter: AccountFilter?) -> [QuotaTarget] {
+        guard let filter else { return targets }
+        let accounts = targets.filter { labels(for: $0).filters.contains(where: filter.matches) }
+        return accounts.isEmpty ? targets : accounts
     }
 
     func sameAccount(as target: QuotaTarget) -> String? {
@@ -221,7 +276,7 @@ final class QuotaMonitor: ObservableObject {
         next.retainProfiles(Set(profiles.map(\.id)))
         guard old != next else { return }
         options = next
-        defaults.set(try? JSONEncoder().encode(next), forKey: "quotaOptions.v1")
+        defaults.set(try? JSONEncoder().encode(next), forKey: QuotaOptions.key)
         for target in Array(states.keys) where old.effectiveMinutes(for: target) != next.effectiveMinutes(for: target) {
             let previous = states[target]?.attempted
             states[target]?.schedule.restart(from: previous)
@@ -258,7 +313,7 @@ final class QuotaMonitor: ObservableObject {
         update()
     }
 
-    func setInterval(_ minutes: Int?, for target: QuotaTarget) {
+    func setInterval(_ minutes: Int, for target: QuotaTarget) {
         changeOptions { $0.setInterval(minutes, for: target) }
     }
 
@@ -266,6 +321,14 @@ final class QuotaMonitor: ObservableObject {
         guard surfaces.contains(surface) != visible else { return }
         if visible { surfaces.insert(surface) } else { surfaces.remove(surface) }
         if visible && notificationsBlocked { checkPermission(request: false) }
+        update()
+    }
+
+    func setOrb(_ page: NotchPage?) {
+        var next = surfaces.subtracting([.orbAir, .orbAI])
+        if let page { next.insert(page == .ai ? .orbAI : .orbAir) }
+        guard next != surfaces else { return }
+        surfaces = next
         update()
     }
 
@@ -356,6 +419,7 @@ final class QuotaMonitor: ObservableObject {
     }
 
     private func update() {
+        if !summaryObserving && islandCounts != IslandCounts() { islandCounts = IslandCounts() }
         if surfaces != [.ai] || suspended || screenOff || targets.isEmpty {
             notchDelay?.cancel()
             notchDelay = nil
@@ -383,7 +447,7 @@ final class QuotaMonitor: ObservableObject {
             wakeRequested = nil
         }
         if !readingAllowed || readingDetails != (needsQuota && showDetails) {
-            clearActivity(keepAnonymous: needsActivity && needsQuota && showDetails)
+            clearActivity(keepAnonymous: needsActivity)
         }
         if !needsActivity && activity != nil { activity = nil }
         if !readingAllowed { changeBusy(false) }
@@ -396,7 +460,17 @@ final class QuotaMonitor: ObservableObject {
         activityJob = nil
         lastActivity = nil
         readingDetails = false
-        if !keepAnonymous, activity != nil { activity = nil }
+        if keepAnonymous, case .ready(let tasks) = activity {
+            // Strip all text immediately on exit without collapsing the
+            // notch to zero tasks and then expanding it again on re-entry.
+            if tasks.contains(where: { $0.title != nil || $0.progress != nil }) {
+                activity = .ready(tasks.map { $0.withoutText() })
+            }
+        } else if activity != nil {
+            activity = nil
+        }
+        let pending = keepAnonymous && needsQuota && showDetails && activity != nil
+        if awaitingDetails != pending { awaitingDetails = pending }
     }
 
     private func changeBusy(_ value: Bool) {
@@ -412,7 +486,7 @@ final class QuotaMonitor: ObservableObject {
     func nextRefresh(_ target: QuotaTarget, now: Date) -> Date? {
         guard mayFetch(target), targets.contains(target) else { return nil }
         let state = states[target] ?? ProviderState()
-        return state.schedule.deadline(provider: target.provider, options: options.resolved(for: target),
+        return state.schedule.deadline(provider: target.provider, minutes: options.effectiveMinutes(for: target),
                                        visible: visibleQuota, running: running(target), state: state, now: now)
     }
 
@@ -424,6 +498,9 @@ final class QuotaMonitor: ObservableObject {
             return last.addingTimeInterval(needsQuota ? 3 : 8)
         }
         if localBusy { return last.addingTimeInterval(5) }
+        if summaryObserving, let resume = islandCounts.resume {
+            return max(last.addingTimeInterval(3), min(resume, last.addingTimeInterval(60)))
+        }
         if let request = wakeRequested { return max(last.addingTimeInterval(2), request) }
         return last.addingTimeInterval(wake.armed ? 300 : 60)
     }
@@ -481,14 +558,23 @@ final class QuotaMonitor: ObservableObject {
         let generation = sequence
         let detail = needsQuota && showDetails
         readingDetails = detail
-        let task = Task.detached(priority: .utility) { [read] in read(detail) }
+        let foreground = needsActivity
+        let task = Task.detached(priority: .utility) { [read] in
+            read?(detail) ?? CodexActivityReader.read(details: detail, includingUnread: foreground)
+        }
         activityJob = Task { [weak self] in
             let value = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             guard let self, self.sequence == generation, !Task.isCancelled else { return }
             self.activityJob = nil
             guard self.readingAllowed, !detail || (self.needsQuota && self.showDetails) else { return }
             if self.needsActivity && value != self.activity { self.activity = value }
-            self.changeBusy(!value.tasks.isEmpty)
+            if self.awaitingDetails { self.awaitingDetails = false }
+            let now = Date()
+            if self.summaryObserving {
+                let counts = IslandCounts(value.tasks, at: now)
+                if counts != self.islandCounts { self.islandCounts = counts }
+            }
+            self.changeBusy(value.tasks.contains { $0.working(at: now) })
             self.sample()
         }
     }
@@ -591,11 +677,25 @@ final class QuotaMonitor: ObservableObject {
     }
 
     // MARK: - Separate official Codex sign-ins
-    func validAlias(_ text: String, except id: UUID? = nil) -> Bool {
-        let name = CodexProfile.cleaned(text)
-        guard !name.isEmpty, name.count <= 24, text.count <= 24,
-              !["本机账号", "local account"].contains(name.lowercased()) else { return false }
-        return !profiles.contains { $0.id != id && $0.label.caseInsensitiveCompare(name) == .orderedSame }
+    func canUse(_ labels: AccountLabels, for target: QuotaTarget) -> Bool {
+        guard target == .codex || profiles.contains(where: { $0.target == target }),
+              labels.validated == labels else { return false }
+        return labels.name.isEmpty || available(labels.name, for: target)
+    }
+
+    private func available(_ name: String, for target: QuotaTarget) -> Bool {
+        guard !["本机账号", "local account"].contains(name.lowercased()) else { return false }
+        if target != .codex && localLabels.name.caseInsensitiveCompare(name) == .orderedSame { return false }
+        return !profiles.contains { $0.target != target && $0.label.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    private func numberedName(for target: QuotaTarget) -> String {
+        var number = 1
+        while true {
+            let name = L10n.t("账号 \(number)", "Account \(number)")
+            if available(name, for: target) { return name }
+            number += 1
+        }
     }
 
     private func saveProfiles() {
@@ -603,20 +703,28 @@ final class QuotaMonitor: ObservableObject {
     }
 
     @discardableResult
-    func addProfile(label: String) -> UUID? {
-        guard !suspended, managing == nil, validAlias(label) else { return nil }
+    func addProfile(method: CodexLoginMethod = .browser) -> UUID? {
+        guard !suspended, !screenOff, managing == nil else { return nil }
         let id = UUID()
-        // Keep an interrupted login recoverable without inspecting any auth material.
-        profiles.append(CodexProfile(id: id, label: CodexProfile.cleaned(label), connected: false, enabled: false))
+        // The random ID isolates the official sign-in. A name is never a
+        // prerequisite. Keep an interrupted login recoverable by its ID.
+        profiles.append(CodexProfile(id: id, label: numberedName(for: .profile(id)), connected: false, enabled: false))
         saveProfiles()
-        manage(.signIn, id: id)
+        manage(.signIn(method), id: id)
         return id
     }
 
-    func rename(_ id: UUID, label: String) {
-        guard validAlias(label, except: id), let i = profiles.firstIndex(where: { $0.id == id }) else { return }
-        profiles[i].label = CodexProfile.cleaned(label)
-        saveProfiles()
+    func organize(_ target: QuotaTarget, labels: AccountLabels) {
+        guard canUse(labels, for: target) else { return }
+        if target == .codex {
+            localLabels = labels
+            defaults.set(try? JSONEncoder().encode(labels), forKey: "quotaLocalLabels.v1")
+        } else if let i = profiles.firstIndex(where: { $0.target == target }) {
+            var metadata = labels
+            if metadata.name.isEmpty { metadata.name = numberedName(for: target) }
+            profiles[i].labels = metadata
+            saveProfiles()
+        }
     }
 
     func setProfile(_ id: UUID, enabled: Bool) {
@@ -627,7 +735,8 @@ final class QuotaMonitor: ObservableObject {
     }
 
     func cancelLogin() {
-        guard accountAction == .signIn else { return }
+        guard accountAction?.isLogin == true else { return }
+        devicePrompt = nil
         managedTicket?.cancel()
         managedTicket = nil
         managing = nil
@@ -636,7 +745,7 @@ final class QuotaMonitor: ObservableObject {
     }
 
     func manage(_ action: CodexAccountAction, id: UUID) {
-        guard managing == nil, !suspended, profiles.contains(where: { $0.id == id }) else { return }
+        guard managing == nil, !suspended, !screenOff, profiles.contains(where: { $0.id == id }) else { return }
         let ticket = Ticket()
         managedTicket = ticket
         profileIssues.removeValue(forKey: id)
@@ -648,22 +757,33 @@ final class QuotaMonitor: ObservableObject {
             lock.lock()
             defer { lock.unlock() }
             guard !ticket.isCancelled else { return }
-            let result = accountRunner(action, id) { ticket.isCancelled }
+            let result = accountRunner(action, id, { ticket.isCancelled }) { [weak self] prompt in
+                Task { @MainActor [weak self] in
+                    guard let self, self.managedTicket === ticket, !ticket.isCancelled,
+                          action == .signIn(.deviceCode) else { return }
+                    self.devicePrompt = prompt
+                }
+            }
             Task { @MainActor [weak self] in
                 guard let self, self.managedTicket === ticket,
                       let i = self.profiles.firstIndex(where: { $0.id == id }) else { return }
                 self.managedTicket = nil
+                self.devicePrompt = nil
                 self.managing = nil
                 self.accountAction = nil
                 switch result {
-                case .success:
-                    if action == .signIn {
-                        self.profiles[i].connected = true
-                        self.profiles[i].enabled = true
+                case .success(let hint):
+                    if action.isLogin {
+                        var account = self.profiles[i]
+                        if !account.connected { account.enabled = true }
+                        account.connected = true
+                        account.hint = CodexProfile.checkedHint(hint)
+                        account.signedInAt = Date()
+                        self.profiles[i] = account
                     } else {
                         self.profiles.remove(at: i)
                         self.profileLocks.removeValue(forKey: id)
-                        self.setInterval(nil, for: .profile(id))
+                        self.setInterval(0, for: .profile(id))
                     }
                     self.saveProfiles()
                 case .failure(let error):
@@ -683,7 +803,7 @@ final class QuotaMonitor: ObservableObject {
         states = Dictionary(uniqueKeysWithValues: data.map { (QuotaTarget.current($0.key), $0.value) } +
             extra.map { ($0.0.target, $0.1) })
         activity = .ready(tasks)
-        localBusy = !tasks.isEmpty
+        localBusy = tasks.contains { $0.working(at: Date()) }
         showDetails = details
         activityEnabled = true
     }

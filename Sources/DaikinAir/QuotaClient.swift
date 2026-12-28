@@ -44,10 +44,6 @@ enum QuotaClient {
             team = "EQHXZ8M8AV"
             identifier = "cli"
             paths = ["\(home)/.local/bin/agy", "\(home)/.agy/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
-        default:
-            team = "Y5PE65HELJ"
-            identifier = "CodexBarCLI"
-            paths = ["/Applications", "\(home)/Applications"].map { $0 + "/CodexBar.app/Contents/Helpers/CodexBarCLI" }
         }
 
         let requirement = "anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"" +
@@ -76,28 +72,18 @@ enum QuotaClient {
     static func fetch(_ request: QuotaRequest, pool: CodexPool, cancelled: @Sendable () -> Bool) -> Result<QuotaSnapshot, QuotaFailure> {
         do {
             let provider = request.target.provider
-            if provider == .codex {
-                return .success(try pool.read(request, cancelled: cancelled))
-            }
-            let binary = try executable(for: provider)
-            let data: Data
             switch provider {
+            case .codex:
+                return .success(try pool.read(request, cancelled: cancelled))
             case .antigravity:
+                let binary = try executable(for: provider)
                 let version = try QuotaProcess.run(binary, arguments: ["--version"], timeout: 5, cancelled: cancelled)
                 guard supportsUsage(String(decoding: version, as: UTF8.self)) else { throw QuotaFailure.incompatible }
-                data = try QuotaProcess.run(binary, arguments: ["usage", "--json"], timeout: 30, cancelled: cancelled)
-            default:
-                data = try QuotaProcess.run(binary, arguments: ["usage", "--provider", provider.rawValue,
-                                                               "--json", "--json-only", "--no-color"], timeout: 30, cancelled: cancelled)
-            }
-            let now = Date()
-            let object = try JSONSerialization.jsonObject(with: data)
-            switch provider {
-            case .antigravity:
-                guard let root = object as? QuotaDecoder.Object else { throw QuotaFailure.invalidData }
-                return .success(try QuotaDecoder.antigravity(root, now: now))
-            default:
-                return .success(try QuotaDecoder.codexBar(object, provider: provider, now: now))
+                let data = try QuotaProcess.run(binary, arguments: ["usage", "--json"], timeout: 30, cancelled: cancelled)
+                guard let root = try JSONSerialization.jsonObject(with: data) as? QuotaDecoder.Object else {
+                    throw QuotaFailure.invalidData
+                }
+                return .success(try QuotaDecoder.antigravity(root, now: Date()))
             }
         } catch let problem as QuotaFailure { return .failure(problem) }
         catch { return .failure(.invalidData) }

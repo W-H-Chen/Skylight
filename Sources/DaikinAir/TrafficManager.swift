@@ -224,6 +224,21 @@ final class TrafficManager: ObservableObject {
         stopMonitoring()
     }
 
+    #if SKYLIGHT_TEST
+    func previewTraffic() {
+        globalLiveHistory = (0..<60).map { i in
+            let x = Double(i)
+            return RealtimeSpeedPoint(id: Date(timeIntervalSince1970: x),
+                downBps: (19 + 4 * sin(x * 0.46) + 2.4 * cos(x * 0.89)) * 1e6, upBps: 1.2e6)
+        }
+        liveDownloadBps = globalLiveHistory.last!.downBps
+        liveUploadBps = 1.2e6
+        activeProcesses = [LiveProcessSample(pid: 0, processName: "Safari", appID: "com.apple.Safari",
+                            appName: "Safari", bundlePath: "/Applications/Safari.app", rxBps: liveDownloadBps,
+                            txBps: liveUploadBps, lanRxBps: 0, lanTxBps: 0, isProxy: false, usesProxy: false, isLocalOnly: false)]
+    }
+    #endif
+
     // MARK: - Live Sample Handling
 
     private func handleSample(_ frame: TrafficSampleFrame) {

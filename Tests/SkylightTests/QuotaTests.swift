@@ -17,6 +17,10 @@ func expectFailure(_ expected: QuotaFailure, _ action: () throws -> Void) {
         try testQuotaProcesses()
         try testActivityDatabase()
         testNotchGestures()
+        testNotchNavigation()
+        try await testIsland()
+        testWelcomeGuide()
+        await testActivityLifecycle()
         await testQuotaScheduling()
         try await testQuotaAccounts()
     } catch { preconditionFailure("Quota suite failed: \(error)") }
@@ -60,6 +64,23 @@ private func testQuotaReports() throws {
     precondition(restricted.restricted)
     let due = try parse(["rateLimits": ["primary": ["windowDurationMins": 15, "usedPercent": 95, "resetsAt": 1_799_999_999]]])
     precondition(due.groups[0].windows[0].isDue(at: now))
+    let pinned = QuotaTarget.profile(UUID())
+    precondition(MenuQuota.target("", in: [.codex, pinned]) == .codex)
+    precondition(MenuQuota.target(pinned.preferenceKey, in: [.codex, pinned]) == pinned)
+    precondition(MenuQuota.target(pinned.preferenceKey, in: [.codex]) == nil)
+    precondition(MenuQuota.lines(nil, at: now) == ["AI —"])
+    precondition(MenuQuota.lines(.init(error: .timeout), at: now) == ["AI !"])
+    precondition(MenuQuota.lines(.init(snapshot: codex), at: now) == ["5h 83%", "7d 47%"])
+    precondition(MenuQuota.lines(.init(snapshot: codex), at: now.addingTimeInterval(601)) == ["5h ~83%", "7d ~47%"])
+    precondition(MenuQuota.lines(.init(snapshot: pro), at: now) == ["7d 47%"])
+    precondition(MenuQuota.lines(.init(snapshot: restricted), at: now) == ["5h !83%"])
+    precondition(MenuQuota.lines(.init(snapshot: due), at: now) == ["15m —"])
+    precondition(MenuQuota.dates(codex) == [.distantPast, now.addingTimeInterval(601), now.addingTimeInterval(123456)])
+    var offline = DeviceDisplay(name: "")
+    offline.stale = true
+    precondition(!MenuReading.quota.sensorOffline(offline) && MenuReading.co2.sensorOffline(offline))
+    precondition(MenuReading.quota.lines(offline, quotaLines: ["7d 47%"]) == ["7d 47%"])
+    print("PASS: menu quota account pinning, stale state, expired readings and independent sensor status")
     for invalid in [true, -1, 101, "42", NSNull()] as [Any] {
         expectFailure(.unavailable) {
             _ = try parse(["rateLimits": ["primary": ["usedPercent": invalid]]])
@@ -84,6 +105,7 @@ private func testQuotaReports() throws {
         ]]
     ]]]]
     let agy = try QuotaDecoder.antigravity(google, now: now)
+    precondition(MenuQuota.lines(.init(snapshot: agy), at: now) == ["5h 75%", "7d 48%"])
     precondition(agy.groups.count == 2 && agy.groups[0].name == "Gemini family")
     precondition(agy.groups[0].windows.map(\.minutes) == [300, 10080])
     precondition(agy.groups[0].windows.map(\.remaining) == [75, 48])
@@ -102,32 +124,10 @@ private func testQuotaReports() throws {
     precondition(QuotaClient.agyBinary(standalone) == standalone)
     print("PASS: Antigravity model groups, count and fraction units, reset formats, missing and disabled buckets, CLI versions")
 
-    for provider in QuotaProvider.allCases.filter(\.usesCodexBar) {
-        let usage: Object = ["identity": ["loginMethod": "max", "accountEmail": "private@example.invalid"],
-                             "primary": ["usedPercent": 52.5, "windowMinutes": 300],
-                             "secondary": ["usedPercent": 12, "windowMinutes": 10080, "resetsAt": "2027-12-16T18:20:11Z"],
-                             "updatedAt": "2027-12-16T17:20:11Z"]
-        let rows: [Object] = [["provider": "other", "error": "ignore"], ["provider": provider.rawValue, "usage": usage]]
-        let result = try QuotaDecoder.codexBar(rows, provider: provider, now: now)
-        precondition(result.provider == provider && result.plan == "Max")
-        precondition(result.groups[0].windows.map(\.remaining) == [47.5, 88])
-        precondition(result.updatedAt != now && !String(describing: result).contains("private@example"))
-        expectFailure(.unavailable) { _ = try QuotaDecoder.codexBar(rows, provider: .codex, now: now) }
-        expectFailure(.unavailable) { _ = try QuotaDecoder.codexBar(["error": "do not show"], provider: provider, now: now) }
-    }
-    let extra: Object = ["title": "Flash", "window": short]
-    let separate: Object = ["provider": "gemini", "ageSeconds": 1800,
-                            "rateWindowLabels": ["primary": "Requests", "secondary": "Weekly", "tertiary": "Pro"],
-                            "usage": ["primary": ["usedPercent": 0], "secondary": weekly, "tertiary": weekly,
-                                      "extraRateWindows": [extra, extra, ["title": "Other", "usageKnown": false, "window": short],
-                                                           ["title": "private@example.invalid", "window": short]]]]
-    let models = try QuotaDecoder.codexBar(separate, provider: .gemini, now: now)
-    precondition(models.groups.map(\.name) == [nil, "Pro", "Flash"])
-    precondition(models.groups.first?.windows.last?.title == "Requests" && models.isStale(at: now))
-    let onlyExtra: Object = ["provider": "cursor", "usage": ["extraRateWindows": [extra]]]
-    let scoped = try QuotaDecoder.codexBar(onlyExtra, provider: .cursor, now: now)
-    precondition(scoped.groups.count == 1 && scoped.groups[0].windows[0].remaining == 83)
-    print("PASS: four opt-in CodexBar adapters, provider isolation, scoped limits, stale caches and identity redaction")
+    precondition(QuotaProvider.allCases == [.codex, .antigravity])
+    let legacy = ["claude", "gemini", "copilot", "cursor", "unknown"]
+    precondition(legacy.compactMap(QuotaProvider.init(rawValue:)).isEmpty)
+    print("PASS: only Codex and Antigravity are supported, old third-party provider IDs are ignored")
 }
 
 private func testQuotaProcesses() throws {
@@ -237,6 +237,73 @@ private func testActivityDatabase() throws {
     precondition(safe.progress == nil && safe.title == nil && safe.step == .working)
     write(history, "UPDATE thread_turns SET status = 'completed' WHERE thread_id='A'")
     precondition(read(true) == .ready([]))
+    // Newer projections include effort, clock sleeps and read receipts. A
+    // long sleep remains visible even if the thread has been silent for hours.
+    write(index, """
+        ALTER TABLE threads ADD COLUMN reasoning_effort TEXT;
+        CREATE TABLE thread_read_receipts(thread_id TEXT PRIMARY KEY, first_unread_turn TEXT, last_published_turn TEXT);
+        INSERT INTO threads VALUES
+          ('I',1799999999000,'vscode',0,'Regular',NULL,'high'),
+          ('J',1799999997000,'cli',0,'Persistent',NULL,'persistent'),
+          ('K',1799992800000,'vscode',0,'Monitoring',NULL,'persistent'),
+          ('L',1799600000000,'vscode',0,'Old completion',NULL,'medium'),
+          ('M',1799999910000,'vscode',0,'Recent completion',NULL,'persistent'),
+          ('N',1799999910000,'vscode',0,'Mismatched receipt',NULL,'medium'),
+          ('O',1799999900000,'vscode',0,'Failed',NULL,'medium');
+        INSERT INTO thread_read_receipts VALUES
+          ('L','older','result'), ('M','done','done'), ('N','previous','previous'),
+          ('I','old','old'), ('O','failed','failed'), ('G','stop','stop');
+        """)
+    write(history, """
+        ALTER TABLE thread_items ADD COLUMN started_at_ms INTEGER;
+        INSERT INTO thread_turns VALUES
+          ('I','regular','inProgress',1799999980,NULL,1),
+          ('J','loop','inProgress',1799999950,NULL,1),
+          ('K','sleeping','inProgress',1799992700,NULL,1),
+          ('L','result','completed',1799590000,1799600000,1),
+          ('M','done','completed',1799999010,1799999910,1),
+          ('N','different','completed',1799999000,1799999910,1),
+          ('O','failed','failed',1799999000,1799999900,1);
+        INSERT INTO thread_items VALUES
+          ('I','regular','sleep','{"type":"sleep","durationMs":3600000}',1799999990000,1,1799999980000),
+          ('J','loop','sleep','{"type":"sleep","durationMs":77777777}',NULL,1,1799999950000),
+          ('K','sleeping','sleep','{"type":"sleep","durationMs":10800000}',NULL,1,1799992800000),
+          ('M','done','agentMessage','{"type":"agentMessage","phase":"final_answer","text":"private final answer"}',1,1,1799999910000);
+        """)
+    let reports = read(true).tasks
+    precondition(reports.map(\.id) == ["I", "J", "K", "M", "L"])
+    precondition(reports[0].status(at: now) == .running && reports[1].status(at: now) == .persistent)
+    let deadline = now.addingTimeInterval(3600)
+    precondition(reports[2].status(at: now) == .sleeping(deadline) && !reports[2].working(at: now))
+    precondition(reports[2].status(at: deadline) == .persistent && reports[2].working(at: deadline))
+    precondition(reports[3].status(at: now) == .completed(now.addingTimeInterval(-90)) && !reports[3].working(at: now))
+    precondition(reports[3].title == "Recent completion" && reports[3].progress == nil)
+    precondition(!String(describing: reports).contains("private final answer"))
+    precondition(read(false).tasks == reports.map { $0.withoutText() })
+    let background = CodexActivityReader.read(details: false, includingUnread: false, now: now, directory: directory)
+    precondition(background.tasks.map(\.id) == ["I", "J", "K"])
+    precondition(CodexActivity.countdown(until: deadline, now: now) == "1:00:00")
+    precondition(CodexActivity.countdown(until: deadline, now: now.addingTimeInterval(3599.8)) == "0:01")
+    precondition(CodexActivity.countdown(until: deadline, now: deadline) == "0:00")
+    precondition(CodexActivity.completionTime(now, now: now) == L10n.t("刚刚", "Just now"))
+    precondition(CodexActivity.completionTime(now.addingTimeInterval(-90), now: now) == L10n.t("1 分钟前", "1m ago"))
+    precondition(CodexActivity.completionTime(now, now: now.addingTimeInterval(3599)) == L10n.t("59 分钟前", "59m ago"))
+    precondition(CodexActivity.completionTime(now, now: deadline) == L10n.t("1h前", "1h ago"))
+    precondition(CodexActivity.completionTime(now, now: now.addingTimeInterval(86399)) == L10n.t("23h前", "23h ago"))
+    precondition(CodexActivity.completionTime(now, now: now.addingTimeInterval(86400)) == L10n.t("1d前", "1d ago"))
+    precondition(CodexActivity.completionTime(reports[4].completedAt!, now: now) == L10n.t("4d前", "4d ago"))
+    precondition(CodexActivity.completionTime(now.addingTimeInterval(10), now: now) == L10n.t("刚刚", "Just now"))
+    write(index, "UPDATE thread_read_receipts SET first_unread_turn=NULL WHERE thread_id='M'")
+    write(history, "UPDATE thread_items SET completed_at_ms=1799999999000 WHERE thread_id='K'")
+    precondition(read(false).tasks.map(\.id) == ["I", "J", "L"])
+    precondition(read(true).tasks.map(\.id) == ["I", "J", "L"])
+    write(index, "UPDATE thread_read_receipts SET first_unread_turn='' WHERE thread_id='L'")
+    precondition(read(true).tasks.map(\.id) == ["I", "J"])
+    write(index, "UPDATE thread_read_receipts SET first_unread_turn='result' WHERE thread_id='L'")
+    precondition(read(true).tasks.map(\.id) == ["I", "J", "L"])
+    write(index, "DELETE FROM thread_read_receipts WHERE thread_id='L'")
+    precondition(read(false).tasks.map(\.id) == ["I", "J"])
+    print("PASS: running, persistent, interrupted and long sleeps, unread completion aging, read removal and no background receipts")
     let redirected = directory.appendingPathComponent("redirected")
     try FileManager.default.moveItem(at: history, to: redirected)
     try FileManager.default.createSymbolicLink(at: history, withDestinationURL: redirected)
@@ -244,8 +311,11 @@ private func testActivityDatabase() throws {
     print("PASS: indexed activity fixture, privacy modes, correct turn, stale, completed, archived and child filtering, read-only files")
 }
 
-private func testNotchGestures() {
+@MainActor private func testNotchGestures() {
     let screen = CGRect(x: -1800, y: -200, width: 1512, height: 982)
+    precondition(ConnectionChannel.mqtt.statusTitle == "Cloud")
+    precondition(ConnectionChannel.lan.statusTitle == L10n.t("局域网", "LAN"))
+    precondition(ConnectionChannel.offline.statusTitle == L10n.t("离线", "Offline"))
     for style in NotchStyle.allCases {
         func make(_ count: Int? = nil) -> NotchGeometry {
             NotchGeometry(screen: screen, cutout: -1132 ... -956, height: 32, style: style,
@@ -258,7 +328,34 @@ private func testNotchGestures() {
         precondition(air.surface.width == (style == .liquid ? 328 : 312))
         precondition(air.surface.height == (style == .liquid ? 148 : 140))
         precondition(air.surface.width < idle.surface.width && idle.surface.height < one.surface.height)
-        precondition(one.surface.height < two.surface.height && make(50).surface == two.surface)
+        precondition(one.surface.height < two.surface.height && make(3).surface == make(50).surface)
+        precondition(make(3).surface.height == two.surface.height + NotchGeometry.rowStride)
+        precondition(NotchGeometry.scrollHeight - NotchGeometry.taskTopPadding == 3 * NotchGeometry.rowStride)
+        precondition(NotchGeometry.taskHeight + NotchGeometry.taskGap == 42 && NotchGeometry.taskGap > 0)
+        precondition(two.taskCornerRadius == (style == .liquid ? 15 : 10))
+        precondition(two.surface.height == (style == .liquid ? 200 : 196))
+        precondition(air.contentInset == make(3).contentInset)
+        precondition(air.contentInset - NotchGeometry.shoulder == (style == .liquid ? 19 : 15))
+        for count in [0, 1, 2, 3, 20] {
+            let compact = NotchGeometry(screen: screen, cutout: -1132 ... -956, height: 32, style: style,
+                                        page: .ai, taskCount: count, hasQuota: false)
+            precondition(compact.surface.height == make(count).surface.height - 41)
+            precondition(compact.surface.width == make(count).surface.width)
+        }
+        let wide = NotchGeometry(screen: screen, cutout: -1152 ... -936, height: 32, style: style)
+        precondition(wide.surface.width - wide.cutout.width >= 132)
+        let presentation = NotchPresentation()
+        let canvas = two.window.union(air.window)
+        precondition(canvas == two.window && canvas.midX == air.window.midX && canvas.maxY == air.window.maxY)
+        for target in [two, air, one, two, idle, air] {
+            presentation.show(target, animated: true)
+            precondition(presentation.layout?.surface == target.surface && presentation.layout?.page == target.page)
+            precondition(canvas.contains(target.surface) && !target.surface.contains(canvas.origin))
+        }
+        presentation.show(two, animated: false)
+        precondition(presentation.layout?.page == .ai)
+        presentation.show(nil, animated: false)
+        precondition(presentation.layout == nil)
         for geometry in [air,idle,one,two] {
             precondition(geometry.surface.maxY == screen.maxY && geometry.surface.midX == air.cutout.midX)
             precondition(geometry.window.contains(geometry.surface) && geometry.entry == air.entry)
@@ -277,6 +374,7 @@ private func testNotchGestures() {
     precondition(swipe.change(dx: -13, dy: 2, at: 0, phase: .began, momentum: false, page: .air) == nil)
     precondition(swipe.change(dx: -23, dy: 1, at: 0.1, phase: .changed, momentum: false, page: .air) == .ai)
     precondition(swipe.change(dx: 81, dy: 0, at: 0.2, phase: .changed, momentum: false, page: .ai) == nil)
+    precondition(swipe.change(dx: 80, dy: 0, at: 0.49, phase: .changed, momentum: false, page: .ai) == nil)
     precondition(swipe.change(dx: 61, dy: 0, at: 0.5, phase: .changed, momentum: true, page: .ai) == nil)
     precondition(swipe.change(dx: 65, dy: 4, at: 1, phase: .began, momentum: false, page: .ai) == .air)
     precondition(swipe.change(dx: -38, dy: 68, at: 2, phase: .began, momentum: false, page: .air) == nil)
@@ -284,7 +382,27 @@ private func testNotchGestures() {
     precondition(swipe.change(dx: 42, dy: 0, at: 3, phase: .began, momentum: false, page: .air) == nil)
     precondition(swipe.change(dx: 48, dy: 0, at: 4, phase: .began, momentum: false, page: .air, inverted: false) == .ai)
     precondition(swipe.change(dx: -48, dy: 0, at: 5, phase: .began, momentum: false, page: .ai, inverted: false) == .air)
-    print("PASS: notch sizing, unchanged air surface, hover hit regions, two-way swipes, vertical and momentum rejection")
+    precondition(swipe.change(dx: 2, dy: 0, at: 5.2, phase: .ended, momentum: false, page: .air) == nil)
+    precondition(swipe.change(dx: -21, dy: 0, at: 6, phase: .began, momentum: false, page: .air) == nil)
+    precondition(swipe.change(dx: -13, dy: 0, at: 7.3, phase: .changed, momentum: false, page: .air) == .ai)
+    precondition(swipe.change(dx: 89, dy: 0, at: 8.8, phase: .changed, momentum: false, page: .ai) == nil)
+    precondition(swipe.change(dx: 0, dy: 0, at: 9, phase: .cancelled, momentum: false, page: .ai) == nil)
+    precondition(swipe.change(dx: 42, dy: 0, at: 10, phase: [], momentum: false, page: .ai) == .air)
+    precondition(swipe.change(dx: -42, dy: 0, at: 10.1, phase: [], momentum: false, page: .air) == nil)
+    precondition(swipe.change(dx: -42, dy: 0, at: 10.7, phase: [], momentum: false, page: .air) == .ai)
+    precondition(swipe.capturesScroll)
+    precondition(swipe.change(dx: 0, dy: 0, at: 11, phase: .ended, momentum: false, page: .ai) == nil)
+    precondition(swipe.capturesScroll)
+    precondition(swipe.change(dx: -4, dy: 10, at: 12, phase: .began, momentum: false, page: .ai) == nil)
+    precondition(!swipe.capturesScroll)
+    for t in [12.1, 12.7, 13.3] {
+        precondition(swipe.change(dx: 60, dy: 9, at: t, phase: .changed, momentum: false, page: .ai) == nil)
+        precondition(!swipe.capturesScroll)
+    }
+    precondition(swipe.change(dx: 0, dy: 0, at: 13.4, phase: .ended, momentum: false, page: .ai) == nil)
+    precondition(swipe.change(dx: 82, dy: 0, at: 13.6, phase: [], momentum: true, page: .ai) == nil)
+    precondition(!swipe.capturesScroll)
+    print("PASS: compact quota hint, bounded list, unchanged air surface, horizontal paging and vertical scroll including momentum")
 }
 
 
@@ -347,7 +465,10 @@ private func testNotchGestures() {
     monitor.setVisible(.window, false)
     monitor.setVisible(.menu, false)
     precondition(!monitor.needsQuota && monitor.activity?.tasks.first?.title == nil)
-    await wait { monitor.activity?.tasks.count == 1 }
+    // Stripping text preserves the count synchronously. Wait for the
+    // actual anonymous read, not the presence of the retained row.
+    precondition(monitor.activity?.tasks.count == 1)
+    await wait { reads.withLock { $0.last == false } }
     precondition(monitor.activity?.tasks.first?.title == nil && reads.withLock { $0.last == false })
     monitor.setNotch(.ai)
     monitor.setVisible(.window, true)

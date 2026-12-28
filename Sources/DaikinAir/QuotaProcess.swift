@@ -180,7 +180,7 @@ final class CodexChannel: @unchecked Sendable {
     }
 
     func initialize(timeout: TimeInterval = 8, cancelled: () -> Bool) throws {
-        _ = try request(#""method":"initialize","params":{"clientInfo":{"name":"skylight","title":"Skylight","version":"3.8"}}"#,
+        _ = try request(#""method":"initialize","params":{"clientInfo":{"name":"skylight","title":"Skylight","version":"4.0"}}"#,
                         timeout: timeout, cancelled: cancelled)
         try child.send(#"{"method":"initialized"}"#)
     }
@@ -191,10 +191,21 @@ final class CodexChannel: @unchecked Sendable {
         return try request(fields, timeout: timeout, cancelled: cancelled)
     }
 
-    func login(timeout: TimeInterval = 300, cancelled: () -> Bool, open: (URL) -> Bool) throws {
+    func maskedHint(cancelled: () -> Bool) throws -> String? {
         guard managed else { throw QuotaFailure.profileStorage }
-        let result = try request(#""method":"account/login/start","params":{"type":"chatgpt"}"#,
-                                 timeout: 15, cancelled: cancelled)
+        let result = try request(#""method":"account/read","params":{"refreshToken":false}"#,
+                                 timeout: 2, cancelled: cancelled)
+        guard let account = result["account"] as? Object, account["type"] as? String == "chatgpt",
+              let address = account["email"] as? String else { return nil }
+        return CodexProfile.maskedHint(address)
+    }
+
+    func login(method: CodexLoginMethod = .browser, timeout: TimeInterval = 300, cancelled: () -> Bool,
+               present: (CodexDevicePrompt) -> Void = { _ in }, open: (URL) -> Bool) throws {
+        guard managed else { throw QuotaFailure.profileStorage }
+        let fields = method == .browser ? #""method":"account/login/start","params":{"type":"chatgpt"}"#
+                                       : #""method":"account/login/start","params":{"type":"chatgptDeviceCode"}"#
+        let result = try request(fields, timeout: 15, cancelled: cancelled)
         guard let id = result["loginId"] as? String, !id.isEmpty, id.utf8.count <= 256 else {
             throw QuotaFailure.invalidData
         }
@@ -205,8 +216,16 @@ final class CodexChannel: @unchecked Sendable {
             ] as Object) { try? child.send(String(decoding: payload, as: UTF8.self)) }
         }
         guard !cancelled() else { throw QuotaFailure.cancelled }
-        guard let raw = result["authUrl"] as? String, let url = CodexAccounts.loginURL(raw),
-              open(url) else { throw QuotaFailure.signInFailed }
+        switch method {
+        case .browser:
+            guard result["type"] as? String == "chatgpt", let raw = result["authUrl"] as? String,
+                  let url = CodexAccounts.loginURL(raw), open(url) else { throw QuotaFailure.signInFailed }
+        case .deviceCode:
+            guard result["type"] as? String == "chatgptDeviceCode",
+                  let raw = result["verificationUrl"] as? String, let code = result["userCode"] as? String,
+                  let prompt = CodexDevicePrompt(url: raw, code: code) else { throw QuotaFailure.signInFailed }
+            present(prompt)
+        }
         let event = try receive(timeout: timeout, cancelled: cancelled) { packet in
             guard packet["method"] as? String == "account/login/completed",
                   let params = packet["params"] as? Object else { return false }

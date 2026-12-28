@@ -42,7 +42,7 @@ private final class AwakeHoverFlag: ObservableObject {
     @Published var hovering = false
 }
 
-private struct AwakeTimerPillButton: View {
+struct AwakeTimerPillButton: View {
     let title: String
     let isSelected: Bool
     let compact: Bool

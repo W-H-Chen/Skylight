@@ -3,7 +3,7 @@ import Combine
 import SwiftUI
 
 enum MenuReading: String, CaseIterable, Identifiable {
-    case iconOnly, co2, tvoc, particulate, climate, traffic
+    case iconOnly, co2, tvoc, particulate, climate, traffic, quota
 
     static func preference(_ value: String?) -> Self {
         value.flatMap(Self.init(rawValue:)) ?? .iconOnly
@@ -18,6 +18,7 @@ enum MenuReading: String, CaseIterable, Identifiable {
         case .particulate: return "PM2.5 / PM10"
         case .climate: return L10n.t("温度 / 湿度", "Temp / Humidity")
         case .traffic: return L10n.t("实时网速", "Live Speed")
+        case .quota: return L10n.t("AI 剩余额度", "AI Quota Left")
         }
     }
 
@@ -27,11 +28,17 @@ enum MenuReading: String, CaseIterable, Identifiable {
         case .tvoc: return [5]
         case .particulate: return [1, 2]
         case .climate: return [3, 4]
-        case .iconOnly, .traffic: return []
+        case .iconOnly, .traffic, .quota: return []
         }
     }
 
-    func lines(_ display: DeviceDisplay, trafficDownBps: Double = 0, trafficUpBps: Double = 0) -> [String] {
+    func sensorOffline(_ display: DeviceDisplay) -> Bool {
+        self != .traffic && self != .quota && display.stale
+    }
+
+    func lines(_ display: DeviceDisplay, trafficDownBps: Double = 0, trafficUpBps: Double = 0,
+               quotaLines: [String] = ["AI —"]) -> [String] {
+        if self == .quota { return quotaLines }
         if self == .traffic {
             return [
                 "↓ " + TrafficFormatter.compactSpeed(trafficDownBps),
@@ -141,8 +148,8 @@ struct MenuReadingLabel: View {
                 }
             }
         }
-        .opacity((choice != .traffic && display.stale) ? 0.62 : 1)
-        .accessibilityLabel(lines.joined(separator: "，") + ((choice != .traffic && display.stale) ? L10n.t("，离线", ", Offline") : ""))
+        .opacity((choice.sensorOffline(display)) ? 0.62 : 1)
+        .accessibilityLabel(lines.joined(separator: "，") + ((choice.sensorOffline(display)) ? L10n.t("，离线", ", Offline") : ""))
     }
 }
 
@@ -159,6 +166,23 @@ enum NotchStyle: String, CaseIterable, Identifiable {
     }
 }
 
+enum PanelHome: String, CaseIterable {
+    case ai, air, tasks
+
+    static func load(_ defaults: UserDefaults) -> Self {
+        if let value = defaults.string(forKey: "panelHome"), let home = Self(rawValue: value) { return home }
+        return defaults.bool(forKey: "notchFollowTasks") ? .tasks : .ai
+    }
+
+    var title: String {
+        switch self {
+        case .ai: return "AI"
+        case .air: return AppTab.air.title
+        case .tasks: return L10n.t("跟随任务", "Auto")
+        }
+    }
+}
+
 enum NotchPage: Equatable {
     case air, ai
 }
@@ -166,7 +190,30 @@ enum NotchPage: Equatable {
 struct NotchGeometry {
     static let shoulder: CGFloat = 11
     static let liquidCorner: CGFloat = 28
+    static let quotaHeight: CGFloat = 55
+    static let hintHeight: CGFloat = 20
+    static let rowHeight: CGFloat = 34
+    static let rowSpacing: CGFloat = 8
+    static let maxVisibleTasks = 3
+    static let rowStride = rowHeight + rowSpacing
+    // The hover background lives inside the scroll viewport. Give the row
+    // room around its text while keeping the same baseline and 42 pt stride.
+    static let taskSidePadding: CGFloat = 6
+    static let taskTopPadding: CGFloat = 4
+    static let taskHeight = rowHeight + taskTopPadding + 2
+    static let taskGap = rowStride - taskHeight
+    static let taskFadeHeight = taskGap + taskTopPadding
+    static let scrollHeight = CGFloat(maxVisibleTasks) * rowStride + taskTopPadding
+    var cornerRadius: CGFloat { style == .liquid ? Self.liquidCorner : 19 }
+    var taskCornerRadius: CGFloat { cornerRadius - (Self.margin(for: style) - Self.taskSidePadding) }
+    // Measure from the straight sides, excluding the curved shoulders.
+    static func margin(for style: NotchStyle) -> CGFloat { style == .liquid ? 19 : 15 }
+    var contentInset: CGFloat { Self.shoulder + Self.margin(for: style) }
 
+    static func sectionSpacing(hasQuota: Bool) -> CGFloat { hasQuota ? 9 : 6 }
+
+    let screenFrame: CGRect
+    let edgeHandle: Bool
     let cutout: CGRect
     let surface: CGRect
     let window: CGRect
@@ -176,20 +223,30 @@ struct NotchGeometry {
     let page: NotchPage
 
     init(screen: CGRect, cutout: ClosedRange<CGFloat>, height: CGFloat, style: NotchStyle = .gradient,
-         page: NotchPage = .air, taskCount: Int = 0) {
+         page: NotchPage = .air, taskCount: Int = 0, hasQuota: Bool = true, edgeHandle: Bool = false) {
+        self.screenFrame = screen
+        self.edgeHandle = edgeHandle
         self.style = style
         self.page = page
         self.cutout = CGRect(x: cutout.lowerBound, y: screen.maxY - height,
                              width: cutout.upperBound - cutout.lowerBound, height: height)
         let extraRim: CGFloat = style == .liquid ? 8 : 0
-        let width = (page == .air ? max(312, self.cutout.width + 24) : max(426, self.cutout.width + 188)) + 2 * extraRim
-        let aiHeight: CGFloat = taskCount <= 0 ? 116 : (taskCount == 1 ? 132 : 174)
-        let extensionHeight: CGFloat = (page == .air ? 108 : aiHeight) + extraRim
+        // Leave room for both page and Awake controls on wider cutouts.
+        let width = (page == .air ? max(312, self.cutout.width + 132) : max(426, self.cutout.width + 188)) + 2 * extraRim
+        let header = hasQuota ? Self.quotaHeight : Self.hintHeight
+        let visible = min(max(taskCount, 0), Self.maxVisibleTasks)
+        let rows = visible == 0 ? 22 : CGFloat(visible) * Self.rowStride - Self.rowSpacing
+        // The last 4 pt inside the row already fall below the caption. The
+        // scroll fade occupies the remaining margin, never another row.
+        let aiHeight = 4 + header + 2 * Self.sectionSpacing(hasQuota: hasQuota) + rows + Self.margin(for: style) - 4
+        let extensionHeight = page == .air ? 108 + extraRim : aiHeight
         surface = CGRect(x: self.cutout.midX - width / 2, y: self.cutout.minY - extensionHeight,
                          width: width, height: height + extensionHeight)
         window = CGRect(x: surface.minX - 44, y: surface.minY - 52,
                         width: surface.width + 88, height: surface.height + 52)
-        entry = self.cutout.insetBy(dx: -7, dy: -6)
+        entry = edgeHandle
+            ? CGRect(x: screen.midX - 54, y: screen.maxY - 1, width: 108, height: 1)
+            : self.cutout.insetBy(dx: -7, dy: -6)
         stay = surface.insetBy(dx: -6, dy: -8)
     }
 }
@@ -287,28 +344,54 @@ private enum NotchInkHalo {
 
 struct NotchHover {
     private static let dwell = 0.13
+    private var dwellOrigin: CGPoint?
+    var awaitingEntry: Bool { !expanded && transitionAt != nil }
     private static let leaveDelay = 0.34
     private(set) var expanded = false
     private var transitionAt: TimeInterval?
+    private var restingPoint: CGPoint?
 
     mutating func setExpanded(_ value: Bool) {
         expanded = value
+        dwellOrigin = nil
         transitionAt = nil
+        restingPoint = nil
     }
 
-    mutating func update(at time: TimeInterval, point: CGPoint, geometry: NotchGeometry) -> Bool? {
-        let inside = (expanded ? geometry.stay : geometry.entry).contains(point)
+    // When a narrower page slides under a stationary finger, leave the
+    // window open until the pointer moves. Never enlarge its hit region.
+    mutating func resized(from old: NotchGeometry, to next: NotchGeometry, pointer: CGPoint) {
+        guard expanded else { return }
+        if old.stay.contains(pointer) && !next.stay.contains(pointer) {
+            restingPoint = pointer
+            transitionAt = nil
+        } else if next.stay.contains(pointer) {
+            restingPoint = nil
+        }
+    }
+
+    mutating func update(at time: TimeInterval, point: CGPoint, geometry: NotchGeometry,
+                         dragging: Bool = false) -> Bool? {
+        if let rest = restingPoint, expanded, !geometry.stay.contains(point),
+           hypot(point.x - rest.x, point.y - rest.y) <= 6 { return nil }
+        restingPoint = nil
+        let inside = expanded ? geometry.stay.contains(point) :
+            geometry.acceptsEntry(point) && !(geometry.edgeHandle && dragging)
         guard inside != expanded else {
             transitionAt = nil
+            dwellOrigin = nil
             return nil
         }
+        let edge = !expanded && geometry.edgeHandle
+        // Moving along the menu bar or dragging a window must not open the panel.
+        if edge, let origin = dwellOrigin, abs(point.x - origin.x) > 5 { transitionAt = nil }
         guard let start = transitionAt else {
             transitionAt = time
+            dwellOrigin = point
             return nil
         }
-        guard time - start >= (expanded ? Self.leaveDelay : Self.dwell) else { return nil }
-        expanded = inside
-        transitionAt = nil
+        guard time - start >= (expanded ? Self.leaveDelay : edge ? 0.45 : Self.dwell) else { return nil }
+        setExpanded(inside)
         return expanded
     }
 }
@@ -318,29 +401,79 @@ struct NotchSwipe {
     private var vertical: CGFloat = 0
     private var consumed = false
     private var last: TimeInterval?
+    private var phased = false
+    private enum Axis { case pending, horizontal, vertical }
+    private var axis = Axis.pending
+    private(set) var capturesScroll = false
 
     mutating func change(dx: CGFloat, dy: CGFloat, at time: TimeInterval, phase: NSEvent.Phase,
-                         momentum: Bool, page: NotchPage, inverted: Bool = true) -> NotchPage? {
+                         momentum: Bool, page: NotchPage, inverted: Bool = true, aiFirst: Bool = false) -> NotchPage? {
+        // Momentum inherits the direction of the completed gesture, but
+        // can never select a page or convert a scroll into a swipe.
         guard !momentum else { return nil }
-        if phase.contains(.began) || last.map({ time - $0 > 0.28 }) != false {
-            horizontal = 0
-            vertical = 0
-            consumed = false
+        if phase.contains(.ended) || phase.contains(.cancelled) {
+            let wasHorizontal = axis == .horizontal
+            self = Self()
+            capturesScroll = wasHorizontal
+            return nil
         }
+        if phase.contains(.mayBegin) { self = Self(); return nil }
+        if phase.contains(.stationary) { return nil }
+        // A pause in a trackpad gesture is not a new swipe. Only devices
+        // without touch phases need the gap heuristic.
+        if phase.contains(.began) || (!phased && last.map { time - $0 > 0.28 } == true) {
+            self = Self()
+        }
+        if !phase.isEmpty { phased = true }
         last = time
-        guard !consumed, !phase.contains(.ended), !phase.contains(.cancelled) else { return nil }
-        // Match the physical swipe in the help text with either scrolling preference.
+        guard !consumed else { return nil }
         horizontal += inverted ? dx : -dx
         vertical += abs(dy)
-        if vertical >= 18 && vertical > abs(horizontal) { consumed = true }
-        guard abs(horizontal) >= 34, abs(horizontal) > vertical * 1.6, !consumed else { return nil }
+        if axis == .pending {
+            if vertical >= 6 && vertical >= abs(horizontal) {
+                axis = .vertical
+            } else if abs(horizontal) >= 8 && abs(horizontal) > vertical * 1.6 {
+                axis = .horizontal
+            } else if vertical >= 18 {
+                axis = .vertical
+            }
+        }
+        capturesScroll = axis == .horizontal
+        guard capturesScroll, abs(horizontal) >= 34, abs(horizontal) > vertical * 1.6 else { return nil }
         consumed = true
-        let destination: NotchPage = horizontal < 0 ? .ai : .air
+        let destination: NotchPage = (horizontal < 0) == aiFirst ? .air : .ai
         return destination != page ? destination : nil
     }
 }
 
-private final class NotchPanel: NSPanel {
+/// Following tasks is an opening preference. A user's explicit return to
+/// Air wins until a new turn starts. Keep no task text or thread identifiers.
+struct NotchNavigation {
+    private var waitingToFollow = false
+    private var dismissedStarts = Set<Date>()
+
+    mutating func opening(home: PanelHome, showAI: Bool, activityEnabled: Bool, sample: ActivityRead?) -> NotchPage {
+        waitingToFollow = showAI && home == .tasks && activityEnabled
+        if !waitingToFollow { dismissedStarts.removeAll() }
+        guard showAI else { return .air }
+        return home == .ai || shouldFollow(sample) ? .ai : .air
+    }
+
+    mutating func shouldFollow(_ sample: ActivityRead?) -> Bool {
+        guard waitingToFollow, let sample else { return false }
+        waitingToFollow = false
+        guard case .ready(let tasks) = sample else { return false }
+        if tasks.isEmpty { dismissedStarts.removeAll() }
+        return tasks.contains { $0.completedAt == nil && !dismissedStarts.contains($0.start) }
+    }
+
+    mutating func choose(_ page: NotchPage, tasks: [CodexActivity]) {
+        waitingToFollow = false
+        dismissedStarts = page == .air ? Set(tasks.map(\.start)) : []
+    }
+}
+
+final class NotchPanel: NSPanel {
     var handleScroll: ((NSEvent) -> Bool)?
 
     override func sendEvent(_ event: NSEvent) {
@@ -384,29 +517,50 @@ private final class NotchClickThroughHostingView<Content: View>: NSHostingView<C
 
 @MainActor
 final class NotchPresentation: ObservableObject {
+    static let pageDuration = 0.28
+    @Published private(set) var layout: NotchGeometry?
+    @Published private(set) var departing: NotchGeometry?
     @Published var expanded = false
     @Published var showReadings = false
     @Published var windowNumber: Int?
     var switchPage: ((NotchPage) -> Void)?
     var openQuota: (() -> Void)?
+
+    func show(_ target: NotchGeometry?, animated: Bool) {
+        let curve = Animation.timingCurve(0.30, 0.40, 0.23, 1, duration: Self.pageDuration)
+        if !animated || target == nil {
+            if departing != nil { departing = nil }
+        } else if layout?.page != target?.page {
+            departing = layout
+        }
+        withAnimation(animated ? curve : nil) { layout = target }
+    }
+
+    func finishSlide() {
+        if departing != nil { departing = nil }
+    }
 }
 
 @MainActor
 final class NotchDisplay: ObservableObject {
     private weak var meter: Meter?
+    private let orb = FloatingOrb()
     private var panel: NotchPanel?
+    private var grip: NotchPanel?
+    private var targets: [NotchGeometry] = []
+    private var displayPower: AnyCancellable?
+    private var displayAsleep = false
     private var config: AnyCancellable?
     private var editingSub: AnyCancellable?
     private var tasksSub: AnyCancellable?
     private var pageSub: AnyCancellable?
     private var swipe = NotchSwipe()
-    private var followOnOpen = false
-    private var preferredPage: NotchPage = .air
-    private var returnGrace: TimeInterval = 0
+    private var navigation = NotchNavigation()
     private var screens: AnyCancellable?
     private var timer: Timer?
     private var revealTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
+    private var trimTask: Task<Void, Never>?
     private var geometry: NotchGeometry?
     private var refractionRegion: NotchRefractionRegion?
     private var hover = NotchHover()
@@ -415,14 +569,18 @@ final class NotchDisplay: ObservableObject {
     deinit {
         MainActor.assumeIsolated {
             timer?.invalidate()
+            grip?.orderOut(nil)
+            panel?.orderOut(nil)
             revealTask?.cancel()
             hideTask?.cancel()
+            trimTask?.cancel()
             meter?.quota.setNotch(nil)
         }
     }
 
-    func connect(_ meter: Meter, openQuota: @escaping () -> Void) {
+    func connect(_ meter: Meter, openWindow: @escaping () -> Void, openQuota: @escaping () -> Void) {
         self.meter = meter
+        orb.connect(meter, openWindow: openWindow, openQuota: openQuota)
         presentation.switchPage = { [weak self] page in self?.choose(page) }
         presentation.openQuota = { [weak self] in
             self?.hover.setExpanded(false)
@@ -430,20 +588,31 @@ final class NotchDisplay: ObservableObject {
             openQuota()
         }
         tasksSub = meter.quota.$activity.map { $0?.tasks.count }.removeDuplicates()
+            .combineLatest(meter.quota.$enabled.map { !$0.isEmpty }.removeDuplicates(),
+                           meter.quota.$profiles.map { $0.contains { $0.connected && $0.enabled } }.removeDuplicates())
             .receive(on: RunLoop.main).sink { [weak self] _ in self?.syncTasks() }
         pageSub = meter.$notchShowQuota.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] enabled in
                 guard let self else { return }
                 if !enabled {
-                    self.preferredPage = .air
-                    self.followOnOpen = false
-                    self.resize(.air)
+                    self.navigation = NotchNavigation()
+                    self.resize(.air, animate: false)
                 }
                 self.updateSampling()
             }
-        config = meter.$notchEnabled.removeDuplicates().combineLatest(meter.$notchStyle.removeDuplicates())
-            .sink { [weak self] enabled, style in
-                self?.configure(enabled: enabled, style: style)
+        config = meter.$notchEnabled.removeDuplicates()
+            .combineLatest(meter.$notchStyle.removeDuplicates(), meter.$edgeHandleEnabled.removeDuplicates(),
+                           meter.quota.$suspended.removeDuplicates())
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.configure() }
+        let center = NSWorkspace.shared.notificationCenter
+        displayPower = center.publisher(for: NSWorkspace.screensDidSleepNotification).map { _ in true }
+            .merge(with: center.publisher(for: NSWorkspace.screensDidWakeNotification).map { _ in false })
+            .receive(on: RunLoop.main)
+            .sink { [weak self] asleep in
+                self?.orb.setAsleep(asleep)
+                self?.displayAsleep = asleep
+                self?.configure()
             }
         editingSub = meter.$activeTab.removeDuplicates()
             .combineLatest(meter.$settingsCategory.removeDuplicates(), meter.$notchPreview.removeDuplicates())
@@ -451,10 +620,7 @@ final class NotchDisplay: ObservableObject {
                 Task { @MainActor in self?.syncEditingPreview() }
             }
         screens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
-            .sink { [weak self, weak meter] _ in
-                guard let meter else { return }
-                self?.configure(enabled: meter.notchEnabled, style: meter.notchStyle)
-            }
+            .sink { [weak self] _ in self?.configure() }
     }
 
     static var screen: NSScreen? {
@@ -473,6 +639,11 @@ final class NotchDisplay: ObservableObject {
     }
 
     private func syncEditingPreview() {
+        if isSettingsPreviewActive,
+           let target = targets.first(where: { $0.screenFrame.contains(NSEvent.mouseLocation) }),
+           target.screenFrame != geometry?.screenFrame {
+            select(target)
+        }
         guard let geometry else { return }
         if isSettingsPreviewActive {
             if !hover.expanded || panel?.isVisible != true {
@@ -487,32 +658,51 @@ final class NotchDisplay: ObservableObject {
         }
     }
 
-    private func configure(enabled: Bool, style: NotchStyle) {
+    private func clearSurface() {
         meter?.quota.setNotch(nil)
-        followOnOpen = false
         swipe = NotchSwipe()
-        returnGrace = 0
-        timer?.invalidate()
-        timer = nil
+        grip?.orderOut(nil)
         revealTask?.cancel()
         revealTask = nil
         hideTask?.cancel()
         hideTask = nil
+        trimTask?.cancel()
+        trimTask = nil
         panel?.orderOut(nil)
         panel = nil
         hover = NotchHover()
         presentation.expanded = false
         presentation.showReadings = false
         presentation.windowNumber = nil
+        presentation.show(nil, animated: false)
         geometry = nil
         refractionRegion = nil
-        guard enabled, let screen = Self.screen,
-              let left = screen.auxiliaryTopLeftArea?.maxX,
-              let right = screen.auxiliaryTopRightArea?.minX, right > left else { return }
-        let geometry = NotchGeometry(screen: screen.frame, cutout: left...right, height: screen.safeAreaInsets.top,
-                                     style: style)
-        self.geometry = geometry
-        if style == .liquid { refractionRegion = NotchRefractionRegion(screen: screen, surface: geometry.surface) }
+    }
+
+    private func select(_ target: NotchGeometry) {
+        if geometry != nil { clearSurface() }
+        geometry = target
+        if target.style == .liquid, let screen = NSScreen.screens.first(where: { $0.frame == target.screenFrame }) {
+            refractionRegion = NotchRefractionRegion(screen: screen, surface: target.surface)
+        }
+    }
+
+    private func configure() {
+        timer?.invalidate()
+        timer = nil
+        clearSurface()
+        grip = nil
+        targets.removeAll()
+        guard let meter, !displayAsleep, !meter.quota.suspended,
+              meter.notchEnabled || meter.edgeHandleEnabled else { return }
+        targets = NSScreen.screens.compactMap { screen in
+            NotchGeometry.target(frame: screen.frame, safeTop: screen.safeAreaInsets.top,
+                                 left: screen.auxiliaryTopLeftArea?.maxX, right: screen.auxiliaryTopRightArea?.minX,
+                                 native: meter.notchEnabled, handles: meter.edgeHandleEnabled, style: meter.notchStyle)
+        }
+        let point = NSEvent.mouseLocation
+        guard let geometry = targets.first(where: { $0.screenFrame.contains(point) }) ?? targets.first else { return }
+        select(geometry)
         schedulePointerTimer(fast: false)
         if isSettingsPreviewActive {
             hover.setExpanded(true)
@@ -537,9 +727,34 @@ final class NotchDisplay: ObservableObject {
         self.timer = newTimer
     }
 
+    private func showGrip(_ frame: CGRect) {
+        if grip == nil {
+            let hint = NotchPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: false)
+            hint.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            hint.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            hint.isOpaque = false
+            hint.backgroundColor = .clear
+            hint.hasShadow = false
+            hint.hidesOnDeactivate = false
+            hint.ignoresMouseEvents = true
+            hint.contentView = NSHostingView(rootView: NotchEdgeGrip())
+            grip = hint
+        }
+        guard let grip, !grip.isVisible else { return }
+        grip.setFrame(frame, display: false)
+        grip.orderFrontRegardless()
+    }
+
     private func trackPointer() {
+        let point = NSEvent.mouseLocation
+        let preview = isSettingsPreviewActive
+        if !hover.expanded, !preview, let target = targets.first(where: { $0.acceptsEntry(point) }),
+           target.screenFrame != geometry?.screenFrame {
+            select(target)
+        }
         guard let geometry else { return }
-        if isSettingsPreviewActive {
+        if preview {
             schedulePointerTimer(fast: false)
             if !hover.expanded || panel?.isVisible != true {
                 hover.setExpanded(true)
@@ -547,13 +762,23 @@ final class NotchDisplay: ObservableObject {
             }
             return
         }
-        let point = NSEvent.mouseLocation
-        let nearTop = hover.expanded || point.y >= geometry.entry.minY - 120
+        let nearTop = hover.expanded || targets.contains {
+            if $0.edgeHandle { return $0.acceptsEntry(point) }
+            return point.y >= $0.entry.minY - 120 && point.y <= $0.entry.maxY
+        }
         schedulePointerTimer(fast: nearTop)
-        if hover.expanded && ProcessInfo.processInfo.systemUptime < returnGrace { return }
-        guard let opening = hover.update(at: ProcessInfo.processInfo.systemUptime,
-                                         point: point, geometry: geometry) else { return }
-        if opening { open(in: geometry) } else { close() }
+        let change = hover.update(at: ProcessInfo.processInfo.systemUptime, point: point, geometry: geometry,
+                                  dragging: geometry.edgeHandle && NSEvent.pressedMouseButtons != 0)
+        if geometry.edgeHandle && hover.awaitingEntry {
+            showGrip(geometry.gripFrame)
+        } else if grip?.isVisible == true {
+            grip?.orderOut(nil)
+        }
+        guard let opening = change else { return }
+        if opening {
+            open(in: geometry)
+            feedback(.generic)
+        } else { close() }
     }
 
     private func updateSampling() {
@@ -567,65 +792,86 @@ final class NotchDisplay: ObservableObject {
 
     private func syncTasks() {
         guard let meter, hover.expanded, meter.notchShowQuota else { return }
-        if followOnOpen, let sample = meter.quota.activity {
-            followOnOpen = false
-            if !sample.tasks.isEmpty { resize(.ai) }
-        } else if geometry?.page == .ai { resize(.ai) }
+        if navigation.shouldFollow(meter.quota.activity) || geometry?.page == .ai { resize(.ai) }
+    }
+
+    private func feedback(_ pattern: NSHapticFeedbackManager.FeedbackPattern) {
+        guard meter?.notchHaptics == true, panel?.isVisible == true else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(pattern, performanceTime: .now)
     }
 
     private func choose(_ page: NotchPage) {
-        guard hover.expanded, meter?.notchShowQuota == true else { return }
-        preferredPage = page
-        followOnOpen = false
+        guard let meter, hover.expanded, meter.notchShowQuota, geometry?.page != page else { return }
+        navigation.choose(page, tasks: meter.quota.activity?.tasks ?? [])
         resize(page)
+        if geometry?.page == page { feedback(.alignment) }
     }
 
     private func scroll(_ event: NSEvent) -> Bool {
-        guard hover.expanded, let geometry, let panel, meter?.notchShowQuota == true,
-              geometry.surface.contains(panel.convertPoint(toScreen: event.locationInWindow)) else { return false }
+        guard hover.expanded, let geometry, let panel, meter?.notchShowQuota == true else { return false }
+        let point = panel.convertPoint(toScreen: event.locationInWindow)
+        let end = event.phase.contains(.ended) || event.phase.contains(.cancelled)
+        guard end || geometry.surface.contains(point) else { return false }
         if let page = swipe.change(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY, at: event.timestamp,
                                    phase: event.phase, momentum: !event.momentumPhase.isEmpty, page: geometry.page,
-                                   inverted: event.isDirectionInvertedFromDevice) {
+                                   inverted: event.isDirectionInvertedFromDevice, aiFirst: meter?.panelHome == .ai) {
             choose(page)
-            return true
         }
-        return false
+        // Vertical deltas, their touch phases and inertia must reach the
+        // native task scroller. Only a horizontal swipe belongs to the pager.
+        return swipe.capturesScroll
     }
 
-    private func resize(_ page: NotchPage) {
-        guard let meter, let screen = Self.screen, let old = geometry else { return }
-        let next = NotchGeometry(screen: screen.frame, cutout: old.cutout.minX...old.cutout.maxX,
-                                 height: old.cutout.height, style: old.style, page: page,
-                                 taskCount: meter.quota.activity?.tasks.count ?? 0)
+    private func resize(_ page: NotchPage, animate: Bool = true) {
+        guard let meter, let old = geometry else { return }
+        let next = old.resized(page: page, tasks: meter.quota.activity?.tasks.count ?? 0,
+                               hasQuota: !meter.quota.targets.isEmpty)
         guard next.surface != old.surface || old.page != page else { return }
         geometry = next
-        if old.page == .ai && page == .air {
-            // The back button can be just outside the narrower air surface.
-            returnGrace = ProcessInfo.processInfo.systemUptime + 0.5
-        }
+        hover.resized(from: old, to: next, pointer: NSEvent.mouseLocation)
         updateSampling()
+        trimTask?.cancel()
+        trimTask = nil
+        guard let panel else { return }
+        let animated = animate && panel.isVisible && presentation.expanded && presentation.showReadings
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // Resize only the transparent canvas up front. SwiftUI animates the
+        // silhouette and the two pages in one tree, centered on the camera.
+        let canvas = animated ? panel.frame.union(next.window) : next.window
+        fitCanvas(canvas, to: next)
+        presentation.show(next, animated: animated)
+        guard canvas != next.window || presentation.departing != nil else { return }
+        trimTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(NotchPresentation.pageDuration + 0.04))
+            guard !Task.isCancelled else { return }
+            self?.presentation.finishSlide()
+            self?.fitCanvas(next.window, to: next)
+            self?.trimTask = nil
+        }
+    }
+
+    private func fitCanvas(_ frame: CGRect, to next: NotchGeometry) {
         guard let panel, let host = panel.contentView as? NotchClickThroughHostingView<NotchContent> else { return }
         host.surfaceSize = next.surface.size
-        host.surfaceXInset = next.surface.minX - next.window.minX
-        host.rootView = NotchContent(meter: meter, awake: meter.awake, presentation: presentation, geometry: next,
-                                     refractionRegion: refractionRegion)
-        panel.setFrame(next.window, display: true, animate: false)
+        host.surfaceXInset = next.surface.minX - frame.minX
+        guard panel.frame != frame else { return }
+        panel.setFrame(frame, display: false)
         host.layoutSubtreeIfNeeded()
     }
 
     private func open(in initial: NotchGeometry, immediate: Bool = false) {
+        grip?.orderOut(nil)
         hideTask?.cancel()
         hideTask = nil
         guard let meter else { return }
         swipe = NotchSwipe()
-        returnGrace = 0
-        let page = meter.notchShowQuota ? preferredPage : .air
-        followOnOpen = page == .air && meter.notchShowQuota && meter.notchFollowTasks &&
-            meter.quota.activityEnabled && !isSettingsPreviewActive
-        resize(page)
+        let page = navigation.opening(home: meter.panelHome, showAI: meter.notchShowQuota && !isSettingsPreviewActive,
+                                      activityEnabled: meter.quota.activityEnabled, sample: meter.quota.activity)
+        resize(page, animate: false)
         updateSampling()
         syncTasks()
         let geometry = self.geometry ?? initial
+        presentation.show(geometry, animated: false)
         let wasVisible = panel?.isVisible == true
         if panel == nil {
             let panel = NotchPanel(contentRect: geometry.window, styleMask: [.borderless, .nonactivatingPanel],
@@ -639,7 +885,7 @@ final class NotchDisplay: ObservableObject {
             panel.ignoresMouseEvents = true
             panel.handleScroll = { [weak self] in self?.scroll($0) ?? false }
             let hosting = NotchClickThroughHostingView(rootView: NotchContent(
-                meter: meter, awake: meter.awake, presentation: presentation, geometry: geometry,
+                meter: meter, awake: meter.awake, presentation: presentation, initialGeometry: geometry,
                 refractionRegion: refractionRegion
             ))
             hosting.surfaceXInset = geometry.surface.minX - geometry.window.minX
@@ -680,7 +926,7 @@ final class NotchDisplay: ObservableObject {
     }
 
     private func close() {
-        followOnOpen = false
+        presentation.finishSlide()
         meter?.quota.setNotch(nil)
         panel?.ignoresMouseEvents = true
         revealTask?.cancel()
@@ -704,7 +950,7 @@ final class NotchDisplay: ObservableObject {
     }
 }
 
-private struct NotchSilhouette: Shape {
+struct NotchSilhouette: Shape {
     var shoulder: CGFloat
     var radius: CGFloat
 
@@ -940,7 +1186,7 @@ private final class SurfaceBlurView: NSVisualEffectView {
     }
 }
 
-private struct NotchDepthShadow: View {
+struct NotchDepthShadow: View {
     let silhouette: NotchSilhouette
 
     var body: some View {
@@ -1018,11 +1264,99 @@ private struct NotchAwakeShoulderButton: View {
     }
 }
 
+private struct NotchSlide: ViewModifier, Animatable {
+    let distance: CGFloat
+    nonisolated var phase: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { phase }
+        set { phase = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        // Fade out the old glyphs early so that readings never fight task
+        // text at the midpoint. Keep the slide and the shell on one curve.
+        let t = max(0, min(1, phase))
+        return content.offset(x: distance * t)
+            .opacity(Double(max(0, 1 - t * 1.85)))
+    }
+
+}
+
+// A behind-window NSVisualEffectView can keep a rectangular backdrop
+// when the hosting window changes size during a gesture. The wider page
+// draws directly in its silhouette and never captures the desktop.
+private struct NotchAIBackdrop: View {
+    let shape: NotchSilhouette
+    let geometry: NotchGeometry
+    let darkening: Double
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    var body: some View {
+        let liquid = geometry.style == .liquid
+        let bottom = liquid ? Color(white: 0.085) : Color(red: 0.065, green: 0.10, blue: 0.135)
+        let opacity = opaque ? 1 : (liquid ? 0.83 + 0.17 * min(1, max(0, darkening)) : 0.94)
+        let seam = geometry.cutout.height / geometry.surface.height
+        if geometry.style == .black {
+            shape.fill(.black)
+        } else {
+            shape.fill(LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: seam),
+                .init(color: bottom.opacity(opacity), location: 1)
+            ], startPoint: .top, endPoint: .bottom))
+        }
+    }
+}
+
+extension DeviceDisplay {
+    func notchWarning(at index: Int, enabled: Bool) -> MetricBand? {
+        guard enabled, channel != .offline, readings.indices.contains(index), !readings[index].missing,
+              readings[index].number?.isFinite == true, let grade = currentGrade(self, index),
+              grade.tone.badgePulse else { return nil }
+        return grade
+    }
+}
+
+// Only the shadow breathes. The original glyphs stay sharp and opaque.
+private struct NotchTextGlow: ViewModifier {
+    private let tint = Color(.sRGB, red: 1, green: 228 / 255, blue: 130 / 255)
+    let active: Bool
+    var sampleTime: Double? = nil
+    var sampleWarning: Double = 1
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @MainActor private final class Glow: ObservableObject {
+        @Published var visible = false
+        @Published var bright = false
+    }
+    @StateObject private var glow = Glow()
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if active, let sampleTime {
+            let strength = reduce ? 0.34 : 0.39 - 0.25 * cos(sampleTime * .pi / 1.65)
+            content.compositingGroup().shadow(color: tint.opacity(strength * sampleWarning), radius: 3.5)
+        } else if active {
+            content
+                .compositingGroup()
+                .shadow(color: tint.opacity(reduce ? 0.34 : glow.bright ? 0.64 : 0.14), radius: 3.5)
+                .background(VisibilityProbe(visible: $glow.visible).allowsHitTesting(false))
+                .onChange(of: glow.visible && !reduce) { running in
+                    withAnimation(running ? .easeInOut(duration: 1.65).repeatForever(autoreverses: true) : nil) {
+                        glow.bright = running
+                    }
+                }
+                .onDisappear { glow.visible = false; glow.bright = false }
+        } else {
+            content
+        }
+    }
+}
+
 struct NotchContent: View {
     @ObservedObject var meter: Meter
     @ObservedObject var awake: AwakeManager
     @ObservedObject var presentation: NotchPresentation
-    let geometry: NotchGeometry
+    let initialGeometry: NotchGeometry
+    private var geometry: NotchGeometry { presentation.layout ?? initialGeometry }
     let refractionRegion: NotchRefractionRegion?
     @StateObject private var refractionFrames = NotchRefractionFrames()
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -1031,18 +1365,19 @@ struct NotchContent: View {
 
     var body: some View {
         let expanded = presentation.expanded
-        let radius: CGFloat = geometry.style == .liquid ? NotchGeometry.liquidCorner : 19
         let shape = NotchSilhouette(shoulder: expanded ? NotchGeometry.shoulder : 0,
-                                    radius: expanded ? radius : 5)
-        // Keep screen sampling confined to the existing air surface. The wider AI page
-        // uses the same native blur fallback even when Screen Recording is authorized.
+                                    radius: expanded ? geometry.cornerRadius : 5)
+        // Only the air page may use its original screen capture region.
         let refractionActive = geometry.page == .air && geometry.style == .liquid && !reduceTransparency && presentation.showReadings
         let glassParams = LiquidGlassParameters(darkening: meter.liquidDarkening, blur: meter.liquidBlur)
         let captureKey = RefractionTaskKey(active: refractionActive,
                                            windowNumber: presentation.windowNumber,
                                            retryToken: meter.refractionRetryToken)
         ZStack(alignment: .top) {
-            if geometry.style == .liquid {
+            if geometry.page == .ai {
+                NotchAIBackdrop(shape: shape, geometry: geometry, darkening: meter.liquidDarkening)
+                    .transition(.identity)
+            } else if geometry.style == .liquid {
                 NotchLiquidSurface(
                     silhouette: shape,
                     geometry: geometry,
@@ -1052,28 +1387,15 @@ struct NotchContent: View {
                     blur: meter.liquidBlur,
                     haloAmount: meter.liquidHalo
                 )
+                .transition(.identity)
             } else {
                 NotchBackdrop(style: geometry.style, silhouette: shape, geometry: geometry)
+                    .transition(.identity)
             }
-            Group {
-                if geometry.page == .ai {
-                    NotchQuotaView(monitor: meter.quota, geometry: geometry, presentation: presentation,
-                                   canOpenQuota: meter.tabLayout.visible.contains(.quota))
-                        .background(Color.black.opacity(geometry.style == .black ? 0 : 0.36))
-                } else {
-                    let display = meter.displayed
-                    VStack(spacing: 3) {
-                        shoulders(display)
-                        readings(display)
-                    }
-                }
-            }
-                .frame(width: geometry.surface.width, height: geometry.surface.height, alignment: .top)
-                .offset(y: presentation.showReadings ? 0 : -5)
-                .opacity(presentation.showReadings ? 1 : 0)
+            pages
         }
-        .frame(width: expanded ? geometry.surface.width : max(1, geometry.cutout.width - 4),
-               height: expanded ? geometry.surface.height : max(1, geometry.cutout.height - 2),
+        .frame(width: expanded ? geometry.surface.width : (geometry.edgeHandle ? geometry.gripFrame.width : max(1, geometry.cutout.width - 4)),
+               height: expanded ? geometry.surface.height : (geometry.edgeHandle ? geometry.gripFrame.height : max(1, geometry.cutout.height - 2)),
                alignment: .top)
         .clipShape(shape)
         .background {
@@ -1097,23 +1419,108 @@ struct NotchContent: View {
         }
     }
 
-    private func shoulders(_ display: DeviceDisplay) -> some View {
-        let onlineGreen = Color(red: 0.28, green: 0.87, blue: 0.50)
-        let offlineRed = Color(red: 1.0, green: 0.38, blue: 0.36)
-        let badgeColor = display.channel == .offline ? offlineRed : onlineGreen
+    var pages: some View {
+        // Two stable animation tracks. The hidden track has no active
+        // controls, timeline or body after the slide. A reversal updates
+        // the same tracks instead of leaving an outgoing AI view alive.
+        ZStack(alignment: .top) {
+            pageTrack(.air, distance: meter.panelHome == .ai ? 42 : -42) { layout in
+                VStack(spacing: 3) {
+                    shoulders()
+                    NotchReadings(display: meter.displayed, geometry: layout, airEnabled: meter.airEnabled,
+                                  glow: presentation.showReadings && geometry.page == .air && presentation.expanded,
+                                  traffic: meter.notchShowTraffic ? meter.traffic : nil)
+                }
+                .frame(width: layout.surface.width, height: layout.surface.height, alignment: .top)
+            }
+            pageTrack(.ai, distance: meter.panelHome == .ai ? -52 : 52) { layout in
+                NotchQuotaView(monitor: meter.quota, geometry: layout, presentation: presentation,
+                               canOpenQuota: meter.tabLayout.visible.contains(.quota), aiFirst: meter.panelHome == .ai)
+                    .frame(width: layout.surface.width, height: layout.surface.height, alignment: .top)
+            }
+        }
+        .offset(y: presentation.showReadings ? 0 : -5)
+        .opacity(presentation.showReadings ? 1 : 0)
+    }
+
+    private func pageTrack<Content: View>(_ page: NotchPage, distance: CGFloat,
+                                          @ViewBuilder content: (NotchGeometry) -> Content) -> some View {
+        let active = geometry.page == page
+        let layout = active ? geometry : presentation.departing
+        return ZStack(alignment: .top) {
+            Color.clear.allowsHitTesting(false)
+            if let layout, layout.page == page {
+                content(layout).transition(.identity)
+            }
+        }
+        .modifier(NotchSlide(distance: distance, phase: active ? 0 : 1))
+        .allowsHitTesting(active && presentation.showReadings)
+        .accessibilityHidden(!active || !presentation.showReadings)
+    }
+
+    private func shoulders() -> some View {
+        let aiFirst = meter.panelHome == .ai && meter.notchShowQuota
+        let awakeButton = NotchAwakeShoulderButton(awake: awake, fallbackAccent: accent)
+            .frame(maxWidth: .infinity)
+        let aiButton = Group {
+            if meter.notchShowQuota {
+                NotchAirStatus(monitor: meter.quota, aiFirst: aiFirst, select: { presentation.switchPage?(.ai) })
+            } else {
+                Color.clear
+            }
+        }.frame(maxWidth: .infinity)
         return HStack(spacing: 0) {
-            NotchAwakeShoulderButton(awake: awake, fallbackAccent: accent)
-                .frame(maxWidth: .infinity)
+            if aiFirst { aiButton } else { awakeButton }
             Color.clear.frame(width: geometry.cutout.width)
-            NotchAirStatus(monitor: meter.quota, title: display.channel.notchTitle, color: badgeColor,
-                           canSwitch: meter.notchShowQuota, select: { presentation.switchPage?(.ai) })
-                .frame(maxWidth: .infinity)
+            if aiFirst { awakeButton } else { aiButton }
         }
         .padding(.horizontal, NotchGeometry.shoulder + 4)
         .frame(height: geometry.cutout.height)
     }
 
-    private func readings(_ display: DeviceDisplay) -> some View {
+}
+
+struct NotchReadingValue: View {
+    let index: Int
+    let text: String
+    let highlighted: Bool
+    let glow: Bool
+    let sampleTime: Double?
+    var sampleWarning: Double = 1
+
+    var body: some View {
+        let parts = text.split(separator: " ", maxSplits: 1)
+        let intensity = highlighted ? sampleWarning : 0
+        let ink: Color = highlighted ? .airAttention(intensity: intensity) : .white
+        return VStack(alignment: .center, spacing: 1) {
+            Text(titles[index]).font(.system(size: 9))
+                .foregroundStyle(ink.opacity(0.62 + 0.38 * intensity))
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(String(parts.first ?? "—")).font(.system(size: 14, weight: .semibold, design: .rounded))
+                if parts.count == 2 {
+                    Text(String(parts[1])).font(.system(size: 9))
+                        .foregroundStyle(ink.opacity(0.66 + 0.26 * intensity))
+                }
+            }
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .foregroundStyle(ink)
+        }
+        .modifier(NotchTextGlow(active: highlighted && glow, sampleTime: sampleTime, sampleWarning: sampleWarning))
+    }
+}
+
+struct NotchReadings: View {
+    var sampleWarning: Double = 1
+    let display: DeviceDisplay
+    let geometry: NotchGeometry
+    let airEnabled: Bool
+    let glow: Bool
+    let traffic: TrafficManager?
+    var sampleTime: Double? = nil
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(display.name.isEmpty ? L10n.t("室内空气", "Indoor Air") : display.name)
@@ -1122,45 +1529,49 @@ struct NotchContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                if meter.notchShowTraffic {
-                    NotchTrafficTicker(traffic: meter.traffic)
+                if let traffic {
+                    NotchTrafficTicker(traffic: traffic)
                         .layoutPriority(1)
                 }
-                if !display.notchTimestampText.isEmpty {
-                    Text(display.notchTimestampText)
-                        .font(.system(size: 9, weight: .regular))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.50))
-                        .lineLimit(1)
-                        .layoutPriority(1)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(display.channel.statusTitle)
+                        .foregroundStyle(display.channel == .offline
+                                         ? Color(red: 1.0, green: 0.42, blue: 0.4)
+                                         : Color(red: 0.32, green: 0.88, blue: 0.56))
+                        .fontWeight(.semibold)
+                    if let updated = display.updatedAt {
+                        Text("·").accessibilityHidden(true)
+                        Text(display.notchTimestampText).monospacedDigit()
+                            .help(updated.formatted(date: .complete, time: .standard))
+                    }
                 }
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.66))
+                .lineLimit(1).fixedSize()
+                .accessibilityElement(children: .combine)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Rectangle().fill(.white.opacity(0.12)).frame(height: 1)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 3),
-                      alignment: .leading, spacing: 7) {
-                ForEach([1, 2, 0, 3, 4, 5], id: \.self) { index in
-                    let parts = display.readings[index].text.split(separator: " ", maxSplits: 1)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(titles[index]).font(.system(size: 9)).foregroundStyle(.white.opacity(0.62))
-                        HStack(alignment: .firstTextBaseline, spacing: 3) {
-                            Text(String(parts.first ?? "—")).font(.system(size: 14, weight: .semibold, design: .rounded))
-                            if parts.count == 2 {
-                                Text(String(parts[1])).font(.system(size: 9)).foregroundStyle(.white.opacity(0.66))
-                            }
-                        }
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                      alignment: .leading, spacing: geometry.style == .liquid ? 9 : 6) {
+                ForEach(Array([1, 2, 0, 3, 4, 5].enumerated()), id: \.element) { position, index in
+                    let column = position % 3
+                    let alignment: HorizontalAlignment = column == 0 ? .leading : column == 1 ? .center : .trailing
+                    let warning = display.notchWarning(at: index, enabled: airEnabled && sampleTime == nil)
+                    let highlighted = sampleTime == nil ? warning != nil : index == 0 && glow
+                    NotchReadingValue(index: index, text: display.readings[index].text, highlighted: highlighted,
+                                      glow: glow, sampleTime: sampleTime, sampleWarning: sampleWarning)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityValue([display.readings[index].text, warning?.label].compactMap { $0 }.joined(separator: " · "))
+                    .accessibilityLabel(titles[index])
+                    .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
                 }
             }
             .opacity(display.stale ? 0.68 : 1)
         }
         .foregroundStyle(.white)
         .shadow(color: .black.opacity(0.68), radius: 2, y: 1)
-        .padding(.horizontal, geometry.style == .liquid ? 30 : 26)
+        .padding(.horizontal, geometry.contentInset)
     }
 }
 
@@ -1197,6 +1608,9 @@ struct MenuBarStatusLabel: View {
                 .accessibilityLabel("Skylight · " + awake.statusBadgeTitle)
         } else if meter.menuReading == .traffic {
             MenuBarTrafficStatusLabel(meter: meter, awake: awake, traffic: traffic)
+        } else if meter.menuReading == .quota {
+            MenuBarQuotaStatusLabel(monitor: meter.quota, display: meter.displayed, ribbon: meter.ribbonIcon,
+                mark: .resolve(show: meter.showReadingIcon, status: awake.showMenuBarLED, active: awake.keepingAwake))
         } else {
             MenuReadingImage(
                 choice: meter.menuReading,
@@ -1230,6 +1644,7 @@ struct MenuReadingImage: View {
     let mark: MenuMark
     var trafficDownBps: Double = 0
     var trafficUpBps: Double = 0
+    var quotaLines: [String] = ["AI —"]
 
     @MainActor
     private enum Cache {
@@ -1244,8 +1659,8 @@ struct MenuReadingImage: View {
     }
 
     var body: some View {
-        let lines = choice.lines(display, trafficDownBps: trafficDownBps, trafficUpBps: trafficUpBps)
-        let isStale = choice == .traffic ? false : display.stale
+        let lines = choice.lines(display, trafficDownBps: trafficDownBps, trafficUpBps: trafficUpBps, quotaLines: quotaLines)
+        let isStale = choice.sensorOffline(display)
         let currentKey = Cache.Key(lines: lines, stale: isStale, ribbon: ribbon, mark: mark)
         Group {
             if let bitmap = cachedBitmap(for: currentKey) {

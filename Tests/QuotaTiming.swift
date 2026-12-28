@@ -19,11 +19,12 @@ struct QuotaTiming {
         }
         let idle = profiles[0].target, hourly = profiles[1].target, manual = profiles[2].target
         var rules = QuotaOptions()
-        rules.minutes = -1
+        rules.setInterval(-1, for: .codex)
+        rules.setInterval(-1, for: idle)
         rules.setInterval(60, for: hourly)
         rules.setInterval(0, for: manual)
         defaults.set(try JSONEncoder().encode(profiles), forKey: "quotaProfiles.v1")
-        defaults.set(try JSONEncoder().encode(rules), forKey: "quotaOptions.v1")
+        defaults.set(try JSONEncoder().encode(rules), forKey: QuotaOptions.key)
         defaults.set(["codex"], forKey: "quotaProviders")
         let events = OSAllocatedUnfairLock(initialState: [Event]())
         let reads = OSAllocatedUnfairLock(initialState: 0)
@@ -42,7 +43,7 @@ struct QuotaTiming {
             reads.withLock { $0 += 1 }
             return .ready([CodexActivity(id: "synthetic", start: Date(), updated: Date(), step: .working,
                                          title: nil, progress: nil)])
-        }, accountRunner: { _,_,_ in preconditionFailure() }, permission: { _ in preconditionFailure() },
+        }, accountRunner: { _,_,_,_ in preconditionFailure() }, permission: { _ in preconditionFailure() },
            delivery: { _,_,_ in preconditionFailure() }, listenForChanges: false)
         func calls(_ target: QuotaTarget) -> [Event] {
             events.withLock { $0.filter { $0.input.target == target } }

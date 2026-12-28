@@ -24,7 +24,23 @@ for key in CFBundleShortVersionString CFBundleVersion LSMinimumSystemVersion CFB
   [[ "$expected" == "$(/usr/libexec/PlistBuddy -c "Print :$key" "$info")" ]]
   echo "$key = $expected"
 done
-for file in MacOS/Skylight MacOS/SkylightLid Resources/skylight-pmset; do
+widget="$app/Contents/PlugIns/SkylightLive.appex"
+wi="$widget/Contents/Info.plist"
+plutil -lint "$wi"
+[[ "$(plutil -extract NSSupportsLiveActivities raw "$info")" == true ]]
+[[ "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$wi")" == com.apple.widgetkit-extension ]]
+[[ "$(plutil -extract CFBundleIdentifier raw "$wi")" == "$(plutil -extract CFBundleIdentifier raw "$info").live" ]]
+for key in CFBundleShortVersionString CFBundleVersion; do
+  [[ "$(plutil -extract "$key" raw "$wi")" == "$(plutil -extract "$key" raw "$info")" ]]
+done
+for arch in arm64 x86_64; do
+  codesign -d --arch "$arch" --entitlements - --xml "$widget" > "$scratch/widget.plist"
+  plutil -lint "$scratch/widget.plist"
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$scratch/widget.plist")" == true ]]
+  otool -arch "$arch" -l "$app/Contents/MacOS/Skylight" > "$scratch/load-commands"
+  grep -A2 'cmd LC_LOAD_WEAK_DYLIB' "$scratch/load-commands" | grep 'ActivityKit.framework'
+done
+for file in MacOS/Skylight MacOS/SkylightLid Resources/skylight-pmset PlugIns/SkylightLive.appex/Contents/MacOS/SkylightLive; do
   binary="$app/Contents/$file"
   cmp "$binary" "$build/$name.app/Contents/$file"
   archs=" $(lipo -archs "$binary") "
@@ -41,6 +57,10 @@ for icon in Resources/AppIcon.icns Resources/AppIcon-{night,pearl,breeze,sunrise
   cmp "$icon" "$app/Contents/$icon"
 done
 echo "All app icon resources verified"
+for item in Resources/Guide/{zh,en}-{air,quota,awake,traffic,window,trend,trend-point,awake-on}.png; do
+  cmp "$item" "$app/Contents/$item"
+done
+echo "All guide resources verified"
 shasum -a 256 "$archive"
 # Capture all output before matching. With pipefail, grep -q can close the
 # pipe while codesign is still writing and misclassify an ad-hoc build.

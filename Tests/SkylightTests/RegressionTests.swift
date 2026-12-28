@@ -19,8 +19,10 @@ struct RegressionTests {
         testLid()
         await testDisplays()
         await testAwakeStatus()
+        checkEqual(ChangelogRelease.all.prefix(2).map(\.version), ["v4.0", "v3.8"])
+        checkEqual(ChangelogRelease.all.contains { $0.version.hasPrefix("v3.8.") || $0.localBuild }, false)
         let log = Dictionary(uniqueKeysWithValues: ChangelogRelease.all.map { ($0.version, $0.releaseURL) })
-        for version in ["v3.8", "v3.5", "v3.4.4"] {
+        for version in ["v4.0", "v3.8", "v3.5", "v3.4.4"] {
             checkEqual(log[version]?.path, "/W-H-Chen/Skylight/releases/tag/\(version)")
         }
         for version in ["v3.7", "v3.6", "v3.4", "v3.3", "v3.2.1"] {

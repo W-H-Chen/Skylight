@@ -26,7 +26,22 @@ private final class ChartHoverState: ObservableObject {
     @Published var focus: HistoryPoint?
 }
 
+#if SKYLIGHT_TEST
+private struct GuideChartFocus: EnvironmentKey {
+    static let defaultValue = false
+}
+extension EnvironmentValues {
+    var guideChartFocus: Bool {
+        get { self[GuideChartFocus.self] }
+        set { self[GuideChartFocus.self] = newValue }
+    }
+}
+#endif
+
 struct AreaGradientTrendChart: View {
+    #if SKYLIGHT_TEST
+    @Environment(\.guideChartFocus) private var guideFocus
+    #endif
     let points: [HistoryPoint]
     let metricIndex: Int
     let range: HistoryRange
@@ -250,6 +265,11 @@ struct AreaGradientTrendChart: View {
                 }
             }
         }
+        #if SKYLIGHT_TEST
+        .onAppear {
+            if guideFocus, !points.isEmpty { hoverState.focus = points[points.count * 4 / 5] }
+        }
+        #endif
         .onChange(of: metricIndex) { _ in hoverState.focus = nil }
         .onChange(of: range) { _ in hoverState.focus = nil }
         .onChange(of: points.count) { _ in hoverState.focus = nil }
@@ -517,7 +537,7 @@ final class HoverChartController: ObservableObject {
     }
 }
 
-private struct HoverMetricSideView: View {
+struct HoverMetricSideView: View {
     @ObservedObject var meter: Meter
     @ObservedObject var model: HoverChartModel
     let onHoverChanged: (Bool) -> Void
