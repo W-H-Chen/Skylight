@@ -11,7 +11,6 @@ import IOKit
 import IOKit.ps
 import IOKit.hidsystem
 import IOKit.pwr_mgt
-import SystemConfiguration
 
 enum AwakeIdleTimeUnit: String, Codable, CaseIterable, Identifiable {
     case seconds, minutes, hours
@@ -162,10 +161,15 @@ struct HotkeyBinding: Codable, Equatable {
 private final class AwakeOutputBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
+    private let limit: Int
+    private(set) var overflow = false
+
+    init(limit: Int) { self.limit = limit }
 
     func append(_ chunk: Data) {
         lock.lock()
         defer { lock.unlock() }
+        guard chunk.count <= limit - data.count else { overflow = true; return }
         data.append(chunk)
     }
 
@@ -177,19 +181,19 @@ private final class AwakeOutputBuffer: @unchecked Sendable {
     }
 }
 
-private enum AwakeCommandRunner {
+enum AwakeCommandRunner {
     struct Output {
         let status: Int32
         let stdout: String
         let stderr: String
     }
 
-    nonisolated static func run(_ executable: String, _ arguments: [String], timeout: TimeInterval? = 10) -> Output {
+    nonisolated static func run(_ executable: String, _ arguments: [String], timeout: TimeInterval? = 10, limit: Int = .max) -> Output {
         let process = Process()
         let outPipe = Pipe()
         let errPipe = Pipe()
-        let outBuffer = AwakeOutputBuffer()
-        let errBuffer = AwakeOutputBuffer()
+        let outBuffer = AwakeOutputBuffer(limit: limit)
+        let errBuffer = AwakeOutputBuffer(limit: limit)
         let drainGroup = DispatchGroup()
         let termSemaphore = DispatchSemaphore(value: 0)
 
@@ -232,7 +236,9 @@ private enum AwakeCommandRunner {
             termSemaphore.wait()
         }
         drainGroup.wait()
-
+        if outBuffer.overflow || errBuffer.overflow {
+            return Output(status: -3, stdout: "", stderr: "output too large")
+        }
         return Output(
             status: process.terminationStatus,
             stdout: outBuffer.string(),
@@ -590,7 +596,7 @@ private let secureFocusCallback: AXObserverCallback = { _, _, _, context in
 // MARK: - Built-In Display Dimming (Closed-Lid Thermal Protection & Nonlinear Idle Fade)
 
 @MainActor
-private final class BuiltInDisplayDimmer {
+final class BuiltInDisplayDimmer {
     private static let savedBrightnessKey = "skylightAwakeClosedLidSavedBrightness"
 
     private typealias GetBrightnessFn = @convention(c) (CGDirectDisplayID, UnsafeMutablePointer<Float>) -> Int32
@@ -604,12 +610,46 @@ private final class BuiltInDisplayDimmer {
     private var savedBrightness: Float?
     private var lastWrittenBrightness: Float?
     private var activeTarget: Float?
+    private var targetBlack = false
+    private let defaults: UserDefaults
+    #if SKYLIGHT_TEST
+    var readOverride: () -> Float? = { nil }
+    var writeOverride: (Float) -> Bool = { _ in false }
+    #endif
     private var isRestoring = false
     private var fadeTimer: Timer?
 
+    enum Problem { case dim, restore }
+    var onProblem: ((Problem?) -> Void)?
+    private(set) var problem: Problem? {
+        didSet { if problem != oldValue { onProblem?(problem) } }
+    }
+    private var retryAt = 0.0
+    var now = { ProcessInfo.processInfo.systemUptime }
     var isDimmed: Bool { savedBrightness != nil }
+    var applied: Bool { lastWrittenBrightness != nil && !isRestoring && problem == nil }
 
-    init() {
+    private func failed(restoring: Bool) {
+        cancelFadeTimer()
+        activeTarget = nil
+        isRestoring = false
+        if !restoring && lastWrittenBrightness == nil {
+            savedBrightness = nil
+            defaults.removeObject(forKey: Self.savedBrightnessKey)
+        }
+        // Stop an unsuccessful fade on its first failed write. Never delay a
+        // restore, particularly an immediate one on input, quit or display switch.
+        retryAt = now() + 5
+        problem = restoring ? .restore : .dim
+    }
+
+    var onBlackChanged: ((Bool) -> Void)?
+    private(set) var isBlack = false {
+        didSet { if oldValue != isBlack { onBlackChanged?(isBlack) } }
+    }
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
         let path = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
         let h = dlopen(path, RTLD_LAZY | RTLD_LOCAL)
         self.handle = h
@@ -624,7 +664,7 @@ private final class BuiltInDisplayDimmer {
             self.setBrightness = nil
         }
         #if !SKYLIGHT_TEST
-        if let saved = UserDefaults.standard.object(forKey: Self.savedBrightnessKey) as? NSNumber {
+        if let saved = defaults.object(forKey: Self.savedBrightnessKey) as? NSNumber {
             let val = saved.floatValue
             if val.isFinite {
                 self.savedBrightness = min(max(val, 0), 1)
@@ -646,11 +686,17 @@ private final class BuiltInDisplayDimmer {
     /// be interrupted immediately on user input.
     @discardableResult
     func dim(to target: Float, animated: Bool = false, preview: Bool = false) -> Bool {
-        guard let base = savedBrightness ?? readBuiltInBrightness(), base.isFinite else { return false }
+        guard now() >= retryAt else { return false }
+        guard target.isFinite, let base = savedBrightness ?? readBuiltInBrightness(), base.isFinite else {
+            failed(restoring: false)
+            return false
+        }
         let clampedTarget = AwakeManager.dimTarget(base: base, target: target, preview: preview)
 
+        let black = clampedTarget == 0 && !preview && target == 0
+        // The preview can be within 0.002 of zero. Still write the final zero.
         // If already settled at (or animating toward) this exact dim target, no-op.
-        if !isRestoring, let activeTarget, abs(activeTarget - clampedTarget) < 0.002, savedBrightness != nil {
+        if !isRestoring, targetBlack == black, let activeTarget, abs(activeTarget - clampedTarget) < 0.002, savedBrightness != nil {
             return true
         }
 
@@ -659,10 +705,11 @@ private final class BuiltInDisplayDimmer {
             let clampedCurrent = min(max(base, 0), 1)
             // Never brighten the screen if user already dimmed it below target.
             if clampedTarget > 0.001 && clampedTarget >= clampedCurrent - 0.005 {
+                problem = nil
                 return true
             }
             savedBrightness = clampedCurrent
-            UserDefaults.standard.set(clampedCurrent, forKey: Self.savedBrightnessKey)
+            defaults.set(clampedCurrent, forKey: Self.savedBrightnessKey)
             startBrightness = clampedCurrent
         } else {
             startBrightness = lastWrittenBrightness ?? readBuiltInBrightness() ?? savedBrightness ?? clampedTarget
@@ -671,22 +718,23 @@ private final class BuiltInDisplayDimmer {
         cancelFadeTimer()
         isRestoring = false
         activeTarget = clampedTarget
+        targetBlack = black
 
         if !animated || abs(startBrightness - clampedTarget) < 0.005 {
             guard writeBuiltInBrightness(clampedTarget) else {
-                if lastWrittenBrightness == nil {
-                    savedBrightness = nil
-                    activeTarget = nil
-                    UserDefaults.standard.removeObject(forKey: Self.savedBrightnessKey)
-                }
+                failed(restoring: false)
                 return false
             }
+            problem = nil
             lastWrittenBrightness = clampedTarget
+            isBlack = black
             return true
         }
 
         startFade(from: startBrightness, to: clampedTarget, duration: 0.85, easing: .perceptualDim) { [weak self] in
+            self?.problem = nil
             self?.lastWrittenBrightness = clampedTarget
+            self?.isBlack = black
         }
         return true
     }
@@ -695,8 +743,11 @@ private final class BuiltInDisplayDimmer {
     /// Pass `animated: false` for synchronous shutdown / crash recovery.
     @discardableResult
     func restore(animated: Bool = false) -> Bool {
-        guard let restoreValue = savedBrightness else { return true }
-
+        guard let restoreValue = savedBrightness else {
+            retryAt = 0
+            problem = nil
+            return true
+        }
         if animated {
             if isRestoring { return true }
             let startBrightness = lastWrittenBrightness ?? readBuiltInBrightness() ?? 0
@@ -709,10 +760,13 @@ private final class BuiltInDisplayDimmer {
             startFade(from: startBrightness, to: restoreValue, duration: 0.28, easing: .crispWake) { [weak self] in
                 guard let self else { return }
                 self.isRestoring = false
+                self.retryAt = 0
+                self.problem = nil
+                self.isBlack = false
                 self.savedBrightness = nil
                 self.activeTarget = nil
                 self.lastWrittenBrightness = nil
-                UserDefaults.standard.removeObject(forKey: Self.savedBrightnessKey)
+                self.defaults.removeObject(forKey: Self.savedBrightnessKey)
             }
             return true
         }
@@ -723,11 +777,17 @@ private final class BuiltInDisplayDimmer {
     private func finishImmediateRestore(to restoreValue: Float) -> Bool {
         cancelFadeTimer()
         isRestoring = false
-        guard writeBuiltInBrightness(restoreValue) else { return false }
+        guard writeBuiltInBrightness(restoreValue) else {
+            failed(restoring: true)
+            return false
+        }
+        retryAt = 0
+        problem = nil
+        isBlack = false
         savedBrightness = nil
         activeTarget = nil
         lastWrittenBrightness = nil
-        UserDefaults.standard.removeObject(forKey: Self.savedBrightnessKey)
+        defaults.removeObject(forKey: Self.savedBrightnessKey)
         return true
     }
 
@@ -766,14 +826,18 @@ private final class BuiltInDisplayDimmer {
                     eased = 1.0 - inv * inv
                 }
                 let value = startValue + delta * Float(eased)
-                if self.writeBuiltInBrightness(value) {
-                    self.lastWrittenBrightness = value
-                }
                 if t >= 1.0 {
                     self.cancelFadeTimer()
-                    _ = self.writeBuiltInBrightness(endValue)
+                    guard self.writeBuiltInBrightness(endValue) else {
+                        self.failed(restoring: self.isRestoring)
+                        return
+                    }
                     self.lastWrittenBrightness = endValue
                     completion()
+                } else if self.writeBuiltInBrightness(value) {
+                    self.lastWrittenBrightness = value
+                } else {
+                    self.failed(restoring: self.isRestoring)
                 }
             }
         }
@@ -797,48 +861,24 @@ private final class BuiltInDisplayDimmer {
     }
 
     private func readBuiltInBrightness() -> Float? {
+        #if SKYLIGHT_TEST
+        return readOverride()
+        #else
         guard let getBrightness, let id = builtInDisplayID() else { return nil }
         cachedBuiltInID = id
         var value: Float = 0
         guard getBrightness(id, &value) == 0, value.isFinite else { return nil }
         return value
+        #endif
     }
 
     private func writeBuiltInBrightness(_ brightness: Float) -> Bool {
+        #if SKYLIGHT_TEST
+        return writeOverride(brightness)
+        #else
         guard let setBrightness, let id = cachedBuiltInID ?? builtInDisplayID() else { return false }
         return setBrightness(id, min(max(brightness, 0), 1)) == 0
-    }
-}
-
-// MARK: - Zero-Subprocess Hotspot Route Reader (SystemConfiguration)
-
-private enum HotspotRouteInspector {
-    private static let knownGateways: Set<String> = [
-        "172.20.10.1",  // iPhone / iPad Personal Hotspot
-        "192.168.43.1", // Android Personal Hotspot
-        "192.168.137.1" // Windows / USB Hotspot
-    ]
-    private static let knownPrefixes = [
-        "172.20.10.",
-        "192.168.43.",
-        "192.168.137."
-    ]
-
-    nonisolated static func currentHotspotGateway() -> String? {
-        guard let store = SCDynamicStoreCreate(nil, "Skylight" as CFString, nil, nil),
-              let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
-              let gateway = global["Router"] as? String,
-              let interface = global["PrimaryInterface"] as? String,
-              let ifaceDict = SCDynamicStoreCopyValue(store, "State:/Network/Interface/\(interface)/IPv4" as CFString) as? [String: Any],
-              let addresses = ifaceDict["Addresses"] as? [String],
-              let localIP = addresses.first else {
-            return nil
-        }
-        guard knownGateways.contains(gateway),
-              knownPrefixes.contains(where: { localIP.hasPrefix($0) }) else {
-            return nil
-        }
-        return gateway
+        #endif
     }
 }
 
@@ -1049,9 +1089,85 @@ final class SleepOverride: @unchecked Sendable {
 
 @MainActor
 final class AwakeManager: ObservableObject {
-    private var sleepRevision = 0
+    let diagnostics = SleepDiagnostics()
+    let keyboard: KeyboardBacklight
+    private var keyboardObserver: AnyCancellable?
+    private var keyboardScreensAsleep = false
+    private var keyboardExternalOnly = false
+    private var screenObservers: [NSObjectProtocol] = []
+    @Published var followKeyboardLight: Bool {
+        didSet {
+            defaults.set(followKeyboardLight, forKey: "awakeKeyboardFollowsPanel37")
+            syncKeyboard()
+        }
+    }
+
+    nonisolated static func muteKeyboard(enabled: Bool, active: Bool, screenAsleep: Bool,
+                                         panelBlack: Bool, external: Bool, lidClosed: Bool = false) -> Bool {
+        enabled && (external || (active && (screenAsleep || panelBlack || lidClosed)))
+    }
+    private func syncKeyboard() {
+        guard monitoringStarted, !exiting else { return }
+        keyboard.sync(dark: Self.muteKeyboard(enabled: followKeyboardLight, active: isActive,
+            screenAsleep: keyboardScreensAsleep, panelBlack: displayDimmer.isBlack,
+            external: keyboardExternalOnly, lidClosed: isLidClosed && closedLidEnabled && !stopOnClose))
+    }
+    private func observeKeyboard() {
+        keyboard.sync(dark: false, retry: true)
+        displayDimmer.onBlackChanged = { [weak self] _ in self?.syncKeyboard() }
+        displayDimmer.onProblem = { [weak self] problem in
+            guard let self else { return }
+            self.panelProblem = problem
+            if problem != nil && self.isIdleDimmed { self.isIdleDimmed = false }
+        }
+        keyboardObserver = external.$phase.map { $0 == .confirming || $0 == .active }
+            .removeDuplicates().sink { [weak self] off in
+                self?.keyboardExternalOnly = off
+                self?.syncKeyboard()
+            }
+        let workspace = NSWorkspace.shared.notificationCenter
+        for (event, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
+            screenObservers.append(workspace.addObserver(forName: event, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.keyboardScreensAsleep = asleep
+                    self?.syncKeyboard()
+                }
+            })
+        }
+    }
+    let external = ExternalDisplayController()
+    private var externalChanges: AnyCancellable?
+    private var missingChanges: AnyCancellable?
+    var keepingAwake: Bool { isActive || external.keepOn }
+    var currentDimPaused: Bool { external.phase.holdsPanel && editingBattery == battery }
+    private var sleepRevision = 0 {
+        didSet { diagnostics.revision += 1 }
+    }
+    var externalSleepWarning: Bool { systemSleepDisabled && !ownsSleepSetting }
+    var idleLockActive: Bool { isActive && mode == .lock }
+    var profileKeepsDisplayOn: Bool { isActive && keepScreenAwakeEnabled }
+    var displayHeld: Bool { profileKeepsDisplayOn || external.keepOn || (shouldKeepDisplayUnlockedWhileClosed && isLidClosed) }
+    @Published private(set) var countThroughVideo = false
+    var offersVideoOverride: Bool {
+        isActive && activeVideoPreference && (idleLockActive || (idleDimBuiltInEnabled && !displayHeld && !external.phase.holdsPanel))
+    }
+    func setCountThroughVideo(_ requested: Bool) {
+        guard countThroughVideo != requested, !requested || offersVideoOverride else { return }
+        countThroughVideo = requested
+        playback = PlaybackIdle()
+        sampleTask?.cancel()
+        sampleTask = nil
+    }
+    var videoMayPauseLock: Bool { idleLockActive && protectVideo }
+    var videoMayPauseDim: Bool {
+        isActive && protectVideo && idleDimBuiltInEnabled && !displayHeld && !isLidClosed && !external.phase.holdsPanel
+    }
+    private var sleepWritePending = false
+    private var restoredAt: TimeInterval?
+    var externalWillYieldToLock: Bool { !isActive && mode == .lock }
+    var profilePausesLock: Bool { isActive && mode == .unlocked }
     private var lastLeaseRead: TimeInterval = 0
-    private var ownsSleepSetting = false {
+    @Published private(set) var ownsSleepSetting = false {
         didSet {
             if oldValue != ownsSleepSetting && monitoringStarted {
                 scheduleMonitor()
@@ -1093,6 +1209,11 @@ final class AwakeManager: ObservableObject {
         return preview ? start - (start - end) * 0.35 : end
     }
 
+    nonisolated static func dimIdle(_ idle: Double, uptime: Double, restoredAt: Double?) -> Double {
+        guard let restoredAt else { return idle }
+        return min(idle, max(0, uptime - restoredAt))
+    }
+
     nonisolated static func dimStage(idle: Double, timeout: Int) -> Int {
         let lead = min(5, max(1, timeout / 3))
         return idle >= Double(timeout) ? 2 : (idle >= Double(timeout - lead) ? 1 : 0)
@@ -1107,6 +1228,7 @@ final class AwakeManager: ObservableObject {
     private var settingsObserver: AnyCancellable?
     func toggleLidTimer() {
         stopOnClose.toggle()
+        syncKeyboard()
         guard isActive else {
             remainingSeconds = stopOnClose ? nil : configuredDurationSeconds
             return
@@ -1121,6 +1243,7 @@ final class AwakeManager: ObservableObject {
             applyClosedLidPolicy()
             rescheduleTimer()
         }
+        reconcileClosedDisplay()
         if monitoringStarted { scheduleMonitor() }
     }
 
@@ -1153,10 +1276,13 @@ final class AwakeManager: ObservableObject {
     @Published var hotkeyError = ""
     @Published private(set) var accessibilityGranted = AXIsProcessTrusted()
     @Published private(set) var uppercaseTapActive = false
-    @Published private(set) var isLidClosed = false
+    @Published private(set) var isLidClosed = false {
+        didSet { if oldValue != isLidClosed { syncKeyboard() } }
+    }
     @Published private(set) var remainingSeconds: Int? = nil
-    @Published private(set) var hotspotGateway: String? = nil
+    let hotspot = HotspotMonitor()
     @Published private(set) var isIdleDimmed = false
+    @Published private(set) var panelProblem: BuiltInDisplayDimmer.Problem?
     @Published var isRecordingHotkey = false
 
     // Persisted user preferences
@@ -1192,9 +1318,11 @@ final class AwakeManager: ObservableObject {
     @Published var closedLidEnabled: Bool {
         didSet {
             defaults.set(closedLidEnabled, forKey: Keys.closedLidEnabled)
+            syncKeyboard()
             if isActive {
                 applyClosedLidPolicy()
-                syncDisplayDimmingAndClosedLid()
+                if isLidClosed { reconcileClosedDisplay() }
+                else { syncDisplayDimmingAndClosedLid() }
             }
         }
     }
@@ -1281,8 +1409,9 @@ final class AwakeManager: ObservableObject {
         if source == battery { applyProfile(profile) }
     }
     private func applyProfile(_ profile: Profile) {
-        if protectVideo != profile.protectVideo {
-            protectVideo = profile.protectVideo
+        if activeVideoPreference != profile.protectVideo {
+            setCountThroughVideo(false)
+            activeVideoPreference = profile.protectVideo
             playback = PlaybackIdle()
             sampleTask?.cancel(); sampleTask = nil
         }
@@ -1292,11 +1421,16 @@ final class AwakeManager: ObservableObject {
             idleLock = IdleLock()
             lockUnconfirmed = false
         }
+        if changed { setCountThroughVideo(false) }
         mode = profile.mode
+        if isActive && (mode == .lock || mode == .bright) { external.setKeepOn(false) }
         lockSeconds = profile.delay
         if keepScreenAwakeEnabled != (mode == .bright) {
             keepScreenAwakeEnabled = mode == .bright
-        } else if changed && isActive { syncUserActivityTimer() }
+        } else if changed && isActive {
+            if isLidClosed { reconcileClosedDisplay() }
+            else { syncUserActivityTimer() }
+        }
         if timerPreset != profile.timerPreset { timerPreset = profile.timerPreset }
         if customMinutes != profile.customMinutes { customMinutes = profile.customMinutes }
         if closedLidEnabled != profile.closedLidEnabled { closedLidEnabled = profile.closedLidEnabled }
@@ -1317,6 +1451,7 @@ final class AwakeManager: ObservableObject {
         if preventCapsLockSyncOff != profile.preventCapsLockSyncOff { preventCapsLockSyncOff = profile.preventCapsLockSyncOff }
         if shortcutTriggerEnabled != profile.shortcutTriggerEnabled { shortcutTriggerEnabled = profile.shortcutTriggerEnabled }
         else if newKey { syncShortcutActivation() }
+        if countThroughVideo && !offersVideoOverride { setCountThroughVideo(false) }
         if monitoringStarted { scheduleMonitor(); prepareLockAlerts() }
     }
     private func updatePower() {
@@ -1335,6 +1470,7 @@ final class AwakeManager: ObservableObject {
         }
         guard next != battery, let profile = profiles[next] else { return }
         if isRecordingHotkey { stopRecordingHotkey() }
+        setCountThroughVideo(false)
         battery = next
         // Only a real transition should interrupt editing the other profile.
         editingBattery = next
@@ -1396,19 +1532,12 @@ final class AwakeManager: ObservableObject {
             return videoProcesses.contains(where: { proc == $0 || proc.hasPrefix($0 + " ") })
         }
         static func playing() -> Bool {
-            var result: Unmanaged<CFDictionary>?
-            guard IOPMCopyAssertionsByProcess(&result) == kIOReturnSuccess,
-                  let rows = result?.takeRetainedValue() as? [NSNumber:[[String:Any]]] else { return false }
+            guard let rows = SleepRequest.readAssertions() else { return false }
             for (pid, entries) in rows where pid.int32Value != getpid() {
                 for entry in entries {
                     guard (entry["AssertLevel"] as? NSNumber)?.intValue != 0,
                           let type = (entry["AssertType"] as? String) ?? (entry["AssertionTrueType"] as? String) else { continue }
-                    let name = [entry["AssertName"] as? String ?? "", entry["HumanReadableReason"] as? String ?? ""]
-                        .filter { !$0.isEmpty }.joined(separator: " ")
-                    let framework = entry["FrameworkBundleID"] as? String ?? ""
-                    if isVideo(type: type, name: name,
-                               process: entry["Process Name"] as? String ?? "",
-                               framework: framework) { return true }
+                    if SleepRequest.isVideo(entry, type: type) { return true }
                 }
             }
             return false
@@ -1425,7 +1554,8 @@ final class AwakeManager: ObservableObject {
             return min(raw, lastVideo.map { max(0, now - $0) } ?? raw)
         }
     }
-    private var protectVideo = true
+    private var activeVideoPreference = true
+    private var protectVideo: Bool { activeVideoPreference && !countThroughVideo }
     private var playback = PlaybackIdle()
     private var lockCheck: Task<Void, Never>?
     private var sampleTask: Task<Void, Never>?
@@ -1434,7 +1564,7 @@ final class AwakeManager: ObservableObject {
         guard protectVideo else { return raw }
         let now = ProcessInfo.processInfo.systemUptime
         let threshold = Double(min(mode == .lock ? lockSeconds : 86400,
-                                   idleDimBuiltInEnabled ? idleDimTimeoutSeconds : 86400))
+                                   idleDimBuiltInEnabled && !external.phase.holdsPanel ? idleDimTimeoutSeconds : 86400))
         if raw < 1 { playback = PlaybackIdle() }
         if raw >= min(5, max(1, threshold - 1)), now >= playback.nextCheck, sampleTask == nil {
             sampleTask = Task { [weak self] in
@@ -1495,8 +1625,8 @@ final class AwakeManager: ObservableObject {
                 didRequestDisplaySleepForClosedLid = false
             }
             if isActive {
-                if keepScreenAwakeEnabled && isIdleDimmed {
-                    displayDimmer.restore(animated: !isLidClosed)
+                if keepScreenAwakeEnabled && displayDimmer.isDimmed && !isLidClosed {
+                    displayDimmer.restore(animated: true)
                     isIdleDimmed = false
                 }
                 syncIOPMAssertions()
@@ -1509,11 +1639,13 @@ final class AwakeManager: ObservableObject {
     @Published var idleDimBuiltInEnabled: Bool {
         didSet {
             defaults.set(idleDimBuiltInEnabled, forKey: Keys.idleDimBuiltInEnabled)
-            if !idleDimBuiltInEnabled && isIdleDimmed {
-                if !isLidClosed {
+            // A pending fade has a saved level before the first frame arrives.
+            // Cancel it even when the status badge has not appeared yet.
+            if !idleDimBuiltInEnabled && !isLidClosed {
+                if displayDimmer.isDimmed || displayDimmer.problem != nil {
                     displayDimmer.restore(animated: true)
                 }
-                isIdleDimmed = false
+                if isIdleDimmed { isIdleDimmed = false }
             }
         }
     }
@@ -1526,7 +1658,7 @@ final class AwakeManager: ObservableObject {
                 return
             }
             defaults.set(clamped, forKey: Keys.idleDimTargetBrightness)
-            if isIdleDimmed && !isLidClosed {
+            if displayDimmer.isDimmed && !isLidClosed {
                 syncDisplayDimmingAndClosedLid()
             }
         }
@@ -1669,7 +1801,10 @@ final class AwakeManager: ObservableObject {
     private let capsLockWriter = CapsLockWriteCoordinator()
     private let dedicatedTap = DedicatedCapsLockTap()
     private let hotkeyController = GlobalHotkeyController()
-    private let displayDimmer = BuiltInDisplayDimmer()
+    private let displayDimmer: BuiltInDisplayDimmer
+    #if SKYLIGHT_TEST
+    var testDimmer: BuiltInDisplayDimmer { displayDimmer }
+    #endif
     private lazy var secureFocusWatcher = SecureInputFocusWatcher { [weak self] in
         self?.syncSecureInputCapsLockOverride()
     }
@@ -1684,10 +1819,8 @@ final class AwakeManager: ObservableObject {
     private var countdownTimer: Timer?
     private var deadline: Date?
     private var monitorTimer: Timer?
-    private var hotspotTimer: Timer?
     private var userActivityTimer: Timer?
     private var userActivityAssertionID: IOPMAssertionID = 0
-    private var hotspotProbeInFlight = false
 
     private var lastCapsLockState = false
     private var suppressCapsLockEventsUntil: TimeInterval = 0
@@ -1712,6 +1845,9 @@ final class AwakeManager: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        self.keyboard = KeyboardBacklight(defaults: defaults)
+        self.displayDimmer = BuiltInDisplayDimmer(defaults: defaults)
+        self.followKeyboardLight = defaults.object(forKey: "awakeKeyboardFollowsPanel37") as? Bool ?? true
         let savedPreset = AwakeTimerPreset(rawValue: defaults.string(forKey: Keys.timerPreset) ?? "") ?? .off
         self.timerPreset = savedPreset
         let savedCustomMin = defaults.object(forKey: Keys.customMinutes) as? Int ?? 45
@@ -1754,12 +1890,49 @@ final class AwakeManager: ObservableObject {
             profiles[source] = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Profile.self, from: $0) } ?? legacy
             if defaults.data(forKey: key) == nil { defaults.set(try? JSONEncoder().encode(legacy), forKey: key) }
         }
+        // Only changes affecting shared controls propagate to the menu bar and dashboard.
+        missingChanges = diagnostics.$missing.dropFirst().sink { [weak self] _ in self?.objectWillChange.send() }
+        externalChanges = external.$keepOn.combineLatest(external.$phase.map(\.holdsPanel).removeDuplicates())
+            .dropFirst().sink { [weak self] _, _ in self?.objectWillChange.send() }
+    }
+
+    func receiveSleepSample(_ disabled: Bool) {
+        guard !exiting, !sleepWritePending, !helperBusy, systemSleepDisabled != disabled else { return }
+        systemSleepDisabled = disabled
     }
 
     /// Must be called after NSApplication has started (never synchronously inside App.init).
     func startMonitoring() {
         guard !monitoringStarted else { return }
         monitoringStarted = true
+        observeKeyboard()
+        diagnostics.onRepair = { [weak self] missing in self?.repairRequests(missing) ?? false }
+        diagnostics.onGlobalState = { [weak self] in self?.receiveSleepSample($0) }
+        external.canSwitch = { [weak self] in
+            guard let self, !self.exiting, self.currentLid() == false,
+                  ProcessInfo.processInfo.thermalState != .critical else { return false }
+            return Self.isScreenLocked() == false
+        }
+        external.mustRestore = { [weak self] in
+            self?.currentLid() == true || ProcessInfo.processInfo.thermalState == .critical
+        }
+        external.onRestore = { [weak self] in
+            // Give the user a chance to see the panel again even after a long idle period.
+            self?.restoredAt = ProcessInfo.processInfo.systemUptime
+        }
+        external.prepare = { [weak self] in
+            guard let self, self.displayDimmer.restore() else { return false }
+            self.isIdleDimmed = false
+            return true
+        }
+        external.onKeepChange = { [weak self] value in
+            guard let self, !self.exiting else { return false }
+            if value && (self.idleLockActive || self.profileKeepsDisplayOn || self.lockUnconfirmed) { return false }
+            self.syncIOPMAssertions()
+            self.syncUserActivityTimer()
+            return !value || (self.hasSystemAssertion && self.hasDisplayAssertion && self.activityAccepted == true && self.userActivityAssertionID != 0)
+        }
+        external.start()
         lastCapsLockState = readCurrentHardwareCapsLock()
         observePowerChanges()
         updatePower()
@@ -1802,15 +1975,16 @@ final class AwakeManager: ObservableObject {
     }
 
     var ledState: AwakeLEDState {
-        if !helperError.isEmpty {
+        if !helperError.isEmpty || externalSleepWarning || !diagnostics.missing.isEmpty || lockUnconfirmed {
             return .error
         }
-        return isActive ? .active : .off
+        return keepingAwake ? .active : .off
     }
 
     var statusBadgeTitle: String {
+        if keepingAwake && !diagnostics.missing.isEmpty { return L10n.t("常醒请求缺失", "Request missing") }
         if !isActive {
-            return L10n.t("已关闭", "Off")
+            return external.keepOn ? L10n.t("仅外屏常亮", "External only") : L10n.t("已关闭", "Off")
         }
         var parts: [String] = []
         if stopOnClose { return L10n.t("合盖即关", "Off on Close") }
@@ -1819,8 +1993,9 @@ final class AwakeManager: ObservableObject {
         } else {
             parts.append(L10n.t("防空闲休眠", "Idle Awake"))
         }
-        if mode == .lock { parts.append(L10n.t("空闲锁屏", "Idle Lock")) }
-        if mode == .unlocked { parts.append(L10n.t("不锁屏", "Unlocked")) }
+        if external.keepOn { parts.append(L10n.t("外屏常亮", "External on")) }
+        else if mode == .lock { parts.append(L10n.t("空闲锁屏", "Idle Lock")) }
+        else if mode == .unlocked { parts.append(L10n.t("不锁屏", "Unlocked")) }
         if keepScreenAwakeEnabled {
             parts.append(L10n.t("不熄屏·不锁屏", "No Dim / Lock"))
         }
@@ -1873,6 +2048,7 @@ final class AwakeManager: ObservableObject {
             helperError = L10n.t("系统温度过高，请降温后再开启。", "System is too hot. Allow it to cool first.")
             return
         }
+        if !active || mode == .lock || mode == .bright { external.setKeepOn(false) }
         if !active { stopOnClose = false }
         helperError = ""
         cancelPendingCapsLockOff()
@@ -1905,6 +2081,9 @@ final class AwakeManager: ObservableObject {
             if let lid { isLidClosed = lid }
         }
         isActive = active
+        if !active { setCountThroughVideo(false) }
+        diagnostics.expect(requestedAssertions)
+        syncKeyboard()
         if active && stopOnClose && lidTracker.closed == true { setActive(false); return }
         if monitoringStarted { scheduleMonitor() }
 
@@ -2126,39 +2305,96 @@ final class AwakeManager: ObservableObject {
         isActive && closedLidEnabled && helperAuthorized && !stopOnClose && !lockOnLidOpen && mode != .lock
     }
 
-    private func syncIOPMAssertions() {
-        guard isActive else {
+    private func reconcileClosedDisplay() {
+        guard monitoringStarted, isActive, isLidClosed, !systemSleeping, !exiting else { return }
+        syncIOPMAssertions()
+        syncUserActivityTimer()
+        syncDisplayDimmingAndClosedLid()
+    }
+
+    var requestedAssertions: AwakeRequests {
+        guard keepingAwake else { return [] }
+        return displayHeld ? [.system, .display] : [.system]
+    }
+
+    nonisolated static func mayRepair(awake: Bool, lidOpen: Bool, unlocked: Bool,
+                                      cool: Bool, powerOK: Bool, stopping: Bool) -> Bool {
+        awake && lidOpen && unlocked && cool && powerOK && !stopping
+    }
+
+    // Deliberately independent from the privileged lid helper, global pmset
+    // settings and user activity pulses. Never release another app's request.
+    private func repairRequests(_ missing: AwakeRequests) -> Bool {
+        #if SKYLIGHT_TEST
+        return false
+        #else
+        let heat = ProcessInfo.processInfo.thermalState
+        guard monitoringStarted, diagnostics.guarding, !missing.isEmpty,
+              requestedAssertions.isSuperset(of: missing),
+              Self.mayRepair(awake: keepingAwake, lidOpen: currentLid() == false,
+                             unlocked: Self.isScreenLocked() == false && !lockUnconfirmed,
+                             cool: heat == .nominal || heat == .fair,
+                             powerOK: IOPSGetBatteryWarningLevel() == kIOPSLowBatteryWarningNone,
+                             stopping: exiting || systemSleeping || (idleLockActive && idleLock.sent)) else { return false }
+        func expired(_ id: IOPMAssertionID, name: String) -> Bool {
+            let properties = id == 0 ? nil : IOPMAssertionCopyProperties(id)?.takeRetainedValue()
+            let entry = properties as? [String:Any]
+            guard properties == nil || entry != nil else { return false }
+            switch AwakeRequests.recovery(id: id, name: name, owner: getpid(), properties: entry) {
+            case .acquire: return true
+            case .replaceInactive: return IOPMAssertionRelease(id) == kIOReturnSuccess
+            case .skip: return false
+            }
+        }
+        var replace = AwakeRequests()
+        if missing.contains(.system), expired(systemAssertionID, name: AwakeRequests.systemName) {
+            hasSystemAssertion = false
+            systemAssertionID = 0
+            replace.insert(.system)
+        }
+        if missing.contains(.display), expired(displayAssertionID, name: AwakeRequests.displayName) {
+            hasDisplayAssertion = false
+            displayAssertionID = 0
+            replace.insert(.display)
+        }
+        guard !replace.isEmpty else { return false }
+        syncIOPMAssertions(only: replace)
+        return true
+        #endif
+    }
+
+    private func syncIOPMAssertions(only: AwakeRequests = [.system, .display]) {
+        guard monitoringStarted else { return }
+        diagnostics.expect(requestedAssertions)
+        guard isActive || external.keepOn else {
             releaseIOPMAssertions()
             return
         }
-        if !hasSystemAssertion {
+        if only.contains(.system) && !hasSystemAssertion {
             var id: IOPMAssertionID = 0
             let result = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "Skylight Awake (Prevent System Idle Sleep)" as CFString,
+                AwakeRequests.systemName as CFString,
                 &id
             )
-            if result == kIOReturnSuccess {
+            if result == kIOReturnSuccess && id != 0 {
                 systemAssertionID = id
                 hasSystemAssertion = true
             }
         }
 
-        // Respect macOS display sleep while open in .system mode; hold display assertion proactively
-        // only in .bright or .unlocked (with closed-lid unlocked), or once the lid actually closes.
-        let needDisplayAssertion = keepScreenAwakeEnabled
-            || (shouldKeepDisplayUnlockedWhileClosed && (mode == .unlocked || isLidClosed))
-        if needDisplayAssertion {
-            if !hasDisplayAssertion {
+        // A closed-lid preference must not force open displays to stay on.
+        if displayHeld {
+            if only.contains(.display) && !hasDisplayAssertion {
                 var id: IOPMAssertionID = 0
                 let result = IOPMAssertionCreateWithName(
                     kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                     IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                    "Skylight Awake (Prevent Display Sleep & Screen Lock)" as CFString,
+                    AwakeRequests.displayName as CFString,
                     &id
                 )
-                if result == kIOReturnSuccess {
+                if result == kIOReturnSuccess && id != 0 {
                     displayAssertionID = id
                     hasDisplayAssertion = true
                 }
@@ -2171,9 +2407,10 @@ final class AwakeManager: ObservableObject {
     }
 
     private func syncUserActivityTimer() {
+        guard monitoringStarted else { return }
         userActivityTimer?.invalidate()
         userActivityTimer = nil
-        guard isActive && (mode != .system || (isLidClosed && shouldKeepDisplayUnlockedWhileClosed)) else {
+        guard external.keepOn || (isActive && (mode != .system || (isLidClosed && shouldKeepDisplayUnlockedWhileClosed))) else {
             releaseActivityPulse()
             return
         }
@@ -2188,15 +2425,24 @@ final class AwakeManager: ObservableObject {
         userActivityTimer = timer
     }
 
+    @Published private(set) var activityAccepted: Bool?
+    #if SKYLIGHT_TEST
+    func previewActivity(_ accepted: Bool?) { activityAccepted = accepted }
+    #endif
+    var shouldPauseAutoLock: Bool { external.keepOn || profilePausesLock || profileKeepsDisplayOn ||
+        (isLidClosed && shouldKeepDisplayUnlockedWhileClosed) }
+
     private func declareUserActivityPulse() {
         let keepUnlockedClosed = isLidClosed && shouldKeepDisplayUnlockedWhileClosed
-        guard isActive,
-              (mode != .system || keepUnlockedClosed),
+        guard external.keepOn || (isActive && (mode != .system || keepUnlockedClosed)),
               (!isLidClosed || keepUnlockedClosed),
               !lockUnconfirmed,
-              (mode == .bright || keepUnlockedClosed || CGDisplayIsAsleep(CGMainDisplayID()) == 0),
+              ((isActive && mode == .bright) || keepUnlockedClosed || CGDisplayIsAsleep(CGMainDisplayID()) == 0),
               Self.isScreenLocked() == false,
-              !(mode == .lock && idleLock.sent) else { return }
+              !(idleLockActive && idleLock.sent), !systemSleeping else {
+            if activityAccepted != nil { activityAccepted = nil }
+            return
+        }
         // Resets macOS idle screensaver & automatic lock timers without moving the cursor.
         var id = userActivityAssertionID
         let status = IOPMAssertionDeclareUserActivity(
@@ -2204,12 +2450,13 @@ final class AwakeManager: ObservableObject {
             kIOPMUserActiveLocal,
             &id
         )
-        if status == kIOReturnSuccess {
-            userActivityAssertionID = id
-        }
+        let accepted = status == kIOReturnSuccess && id != 0
+        if activityAccepted != accepted { activityAccepted = accepted }
+        if accepted { userActivityAssertionID = id }
     }
 
     private func releaseActivityPulse() {
+        if activityAccepted != nil { activityAccepted = nil }
         if userActivityAssertionID != 0 {
             IOPMAssertionRelease(userActivityAssertionID)
             userActivityAssertionID = 0
@@ -2233,7 +2480,7 @@ final class AwakeManager: ObservableObject {
     // MARK: - Built-In Display Dimming (Closed-Lid & Idle) + Closed-Lid Display Sleep
 
     private func syncDisplayDimmingAndClosedLid(sample: Bool? = nil, cachedIdle: Double? = nil) {
-        guard monitoringStarted else { return }
+        guard monitoringStarted, !external.phase.holdsPanel else { return }
         guard isActive else {
             if displayDimmer.isDimmed {
                 displayDimmer.restore()
@@ -2255,11 +2502,11 @@ final class AwakeManager: ObservableObject {
             } else if !keepScreenAwakeEnabled && idleDimBuiltInEnabled && !lidClosed {
                 // Priority 2: Dim only the built-in panel. System sleep and lock policies still apply.
                 let idle = cachedIdle ?? effectiveIdle()
-                let stage = Self.dimStage(idle: idle, timeout: idleDimTimeoutSeconds)
+                let stage = Self.dimStage(idle: Self.dimIdle(idle, uptime: ProcessInfo.processInfo.systemUptime, restoredAt: restoredAt), timeout: idleDimTimeoutSeconds)
                 if stage > 0 {
-                    if displayDimmer.dim(to: Float(idleDimTargetBrightness), animated: true, preview: stage == 1) {
-                        if !isIdleDimmed { isIdleDimmed = true }
-                    }
+                    let applied = displayDimmer.dim(to: Float(idleDimTargetBrightness), animated: true, preview: stage == 1)
+                        && displayDimmer.applied
+                    if isIdleDimmed != applied { isIdleDimmed = applied }
                 } else {
                     if displayDimmer.isDimmed {
                         displayDimmer.restore(animated: true)
@@ -2333,10 +2580,9 @@ final class AwakeManager: ObservableObject {
             if self.authorization != .legacy { self.defaults.removeObject(forKey: "helperExpiry34") }
             if revision == self.sleepRevision, let disabled = result.2 {
                 self.systemSleepDisabled = disabled
-                if disabled && !self.ownsSleepSetting && self.helperError.isEmpty {
-                    self.helperError = L10n.t("系统已禁止睡眠，请确认后再收纳。", "Sleep already disabled. Check before packing.")
-                }
+                self.diagnostics.revision += 1
             }
+            if previous != self.helperAuthorized { self.reconcileClosedDisplay() }
             if previous && !self.helperAuthorized { self.clearClosedLidDisableSleep() }
             if !previous && self.helperAuthorized { self.authorizationError = "" }
             if !previous && self.helperAuthorized && self.isActive && self.closedLidEnabled && !self.stopOnClose { self.applyClosedLidPolicy() }
@@ -2403,6 +2649,7 @@ final class AwakeManager: ObservableObject {
         authorizationError = ""
         authorizationRevision += 1
         sleepRevision += 1
+        sleepWritePending = false
         let lease = sleepOverride
         let signed = LidAuthorization.identity != nil
         Task {
@@ -2526,10 +2773,14 @@ final class AwakeManager: ObservableObject {
         #endif
         sleepRevision += 1
         let revision = sleepRevision
+        sleepWritePending = true
         sleepOverride.submit(enabled, ownership: { [weak self] owned in
-            self?.ownsSleepSetting = owned
+            guard let self, !self.exiting else { return }
+            self.ownsSleepSetting = owned
         }) { [weak self] state in
             guard let self, self.sleepRevision == revision, !self.exiting else { return }
+            self.sleepWritePending = false
+            self.diagnostics.revision += 1
             if let state { self.systemSleepDisabled = state }
             if enabled && state != true && self.isActive {
                 self.authorizationError = L10n.t("合盖助手未响应，请检查后台服务。", "Check the lid background service.")
@@ -2544,8 +2795,6 @@ final class AwakeManager: ObservableObject {
                 self.helperError = ""
                 self.authorizationError = ""
                 self.syncDisplayDimmingAndClosedLid()
-            } else if state {
-                self.helperError = L10n.t("系统仍禁止休眠，可能由其他程序设置。请确认休眠后再收纳。", "Sleep remains disabled externally. Verify sleep before packing.")
             }
         }
     }
@@ -2636,6 +2885,8 @@ final class AwakeManager: ObservableObject {
     }
 
     func receiveLidSample(_ closed: Bool?) {
+        if closed == true { external.lidClosed() }
+        if closed == false && external.phase == .failed { external.recoverOrCheck() }
         if isActive && stopOnClose && closed == true {
             setActive(false)
             return
@@ -2690,13 +2941,25 @@ final class AwakeManager: ObservableObject {
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pollHardwareState() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.systemSleeping = false
+                self.pollHardwareState()
+                self.syncHotspotTimer()
+                self.diagnostics.didWake()
+            }
         }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isActive else { return }
+                guard let self else { return }
+                self.systemSleeping = true
+                self.activityAccepted = nil
+                self.diagnostics.willSleep(hotspot: self.hotspot.status)
+                self.syncHotspotTimer()
+                self.external.stop()
+                guard self.isActive else { return }
                 let closed = Self.readClamshellClosed() == true
                 if closed {
                     self.lidTracker.closed = true
@@ -2883,6 +3146,8 @@ final class AwakeManager: ObservableObject {
             return
         }
         let lidState = Self.readClamshellClosed()
+        if lidState == true { external.lidClosed() }
+        if lidState == false && isLidClosed && external.phase == .failed { external.recoverOrCheck() }
         if isActive {
             let heat = ProcessInfo.processInfo.thermalState
             if heat == .critical || (heat == .serious && (lidState ?? isLidClosed)) {
@@ -2901,7 +3166,7 @@ final class AwakeManager: ObservableObject {
             }
         }
         // Compute effectiveIdle once per tick when needed by dimming or idle-lock.
-        let needsIdle = isActive && ((mode == .lock) || (!keepScreenAwakeEnabled && idleDimBuiltInEnabled && !isLidClosed))
+        let needsIdle = isActive && ((mode == .lock) || (!external.phase.holdsPanel && !keepScreenAwakeEnabled && idleDimBuiltInEnabled && !isLidClosed))
         let sharedIdle: Double? = needsIdle ? effectiveIdle() : nil
 
         // Evaluate dimming only while active.
@@ -2950,40 +3215,11 @@ final class AwakeManager: ObservableObject {
         }
     }
 
-    // MARK: - Zero-Subprocess Hotspot Keep-Alive
+    private var systemSleeping = false
 
     private func syncHotspotTimer() {
-        hotspotTimer?.invalidate()
-        hotspotTimer = nil
-        guard isActive && keepHotspotEnabled else {
-            hotspotGateway = nil
-            return
-        }
-        probeHotspotGateway()
-        let timer = Timer(timeInterval: 60.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.probeHotspotGateway()
-            }
-        }
-        timer.tolerance = 10.0
-        RunLoop.main.add(timer, forMode: .common)
-        hotspotTimer = timer
-    }
-
-    private func probeHotspotGateway() {
-        guard !hotspotProbeInFlight else { return }
-        guard let gateway = HotspotRouteInspector.currentHotspotGateway() else {
-            hotspotGateway = nil
-            return
-        }
-        hotspotGateway = gateway
-        hotspotProbeInFlight = true
-        Task.detached(priority: .utility) {
-            _ = AwakeCommandRunner.run("/sbin/ping", ["-n", "-c", "1", "-W", "1000", gateway], timeout: 5)
-            await MainActor.run { [weak self] in
-                self?.hotspotProbeInFlight = false
-            }
-        }
+        guard monitoringStarted, !exiting else { return }
+        hotspot.setEnabled(isActive && keepHotspotEnabled && !systemSleeping)
     }
 
     // MARK: - Lifecycle & POSIX Signal Cleanup
@@ -3024,6 +3260,11 @@ final class AwakeManager: ObservableObject {
 
     private func cleanupSynchronouslyOnExit() {
         exiting = true
+        diagnostics.shutdown()
+        for token in screenObservers { NSWorkspace.shared.notificationCenter.removeObserver(token) }
+        keyboardObserver = nil
+        external.shutdown()
+        keyboard.shutdown()
         if lidNotification != 0 { IOObjectRelease(lidNotification); lidNotification = 0 }
         if let lidPort { IONotificationPortDestroy(lidPort); self.lidPort = nil }
         settingsObserver = nil
@@ -3039,7 +3280,7 @@ final class AwakeManager: ObservableObject {
         stopCountdownTimer()
         cancelPendingCapsLockOff()
         cancelPendingInputSourceRecovery()
-        hotspotTimer?.invalidate()
+        hotspot.setEnabled(false)
         monitorTimer?.invalidate()
         userActivityTimer?.invalidate()
         userActivityTimer = nil
@@ -3097,13 +3338,8 @@ final class AwakeManager: ObservableObject {
 
     private static func isScreenLocked() -> Bool? {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return nil }
-        if let locked = session["CGSSessionScreenIsLocked"] as? NSNumber {
-            return locked.boolValue
-        }
-        guard (session[kCGSessionOnConsoleKey as String] as? NSNumber)?.boolValue == true else {
-            return nil
-        }
-        return false
+        guard (session[kCGSessionOnConsoleKey as String] as? NSNumber)?.boolValue == true else { return nil }
+        return (session["CGSSessionScreenIsLocked"] as? NSNumber)?.boolValue ?? false
     }
 
     private func requestScreenLock(checkPlayback: Bool) {

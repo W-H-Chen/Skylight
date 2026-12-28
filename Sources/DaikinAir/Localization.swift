@@ -81,10 +81,34 @@ struct ChangelogRelease: Identifiable {
     var id: String { version }
 
     var releaseURL: URL {
-        URL(string: "https://github.com/W-H-Chen/Skylight/releases/tag/\(version)")!
+        let project = "https://github.com/W-H-Chen/Skylight"
+        // These changes shipped as part of a later public release. Link to
+        // their own sections in the versioned log instead of missing tags.
+        switch version {
+        case "v3.7", "v3.6", "v3.4", "v3.3", "v3.2.1":
+            let anchor = version.replacingOccurrences(of: ".", with: "-")
+            return URL(string: "\(project)/blob/v3.8/CHANGELOG.md#\(anchor)")!
+        default:
+            return URL(string: "\(project)/releases/tag/\(version)")!
+        }
     }
 
     static let all: [ChangelogRelease] = [
+        ChangelogRelease(version: "v3.8", date: "2026-12-28", items: [
+            ChangelogItem(tag: .added, zh: "「额度」按订阅查看剩余比例、重置时间和 Codex 重置卡。每项单独开启，支持 Codex、Antigravity CLI 和可选的 CodexBar 服务。", en: "Quota shows remaining usage, reset times and banked Codex resets. Connect Codex, Antigravity CLI or optional CodexBar providers individually."),
+            ChangelogItem(tag: .added, zh: "可添加多个 Codex 账号，分别设置刷新频率、查看更新时间。自适应只在本机账号运行任务时加速，可开启低额度与消耗过快提醒。", en: "Add Codex accounts with separate intervals and update times. Adaptive speeds up for active local tasks only. Opt into low quota and rapid-use alerts."),
+            ChangelogItem(tag: .added, zh: "点击刘海右侧状态或双指横滑切换空气与 AI 页。可查看本机 Codex 任务和时长，标题与进度文字默认隐藏。", en: "Click the status or swipe between Air and AI in the notch. See local Codex activity and elapsed time. Titles and progress text are hidden by default."),
+            ChangelogItem(tag: .improved, zh: "四个标签全部显示时自动加宽状态栏窗口。保留原标签顺序和隐藏设置，多个窗口共享查询。", en: "The menu widens for four tabs and preserves existing tab preferences. Windows share the same quota checks.")
+        ]),
+        ChangelogRelease(version: "v3.7", date: "2026-12-25", items: [
+            ChangelogItem(tag: .fixed, zh: "修复内建屏调暗至 0% 后键盘背光仍亮。仅外屏也可联动，恢复时保留手动调亮。", en: "Sync the built-in keyboard light with 0% panel brightness and external-only mode. Preserve manual brightness increases."),
+            ChangelogItem(tag: .added, zh: "常醒面板可核对实际请求、热点网关响应和近期休眠记录，并按应用说明可能受影响的功能。", en: "Verify Awake requests, local hotspot gateway replies and recent sleep causes. See which behaviors other apps may affect."),
+            ChangelogItem(tag: .added, zh: "新增本次自动修复，只补回 Skylight 缺失的防空闲休眠或防熄屏请求。视频播放时可选择本次照常计时。", en: "Opt in to bounded repair of Skylight’s missing idle or display sleep requests. Optionally keep timers running during video playback.")
+        ]),
+        ChangelogRelease(version: "v3.6", date: "2026-12-24", items: [
+            ChangelogItem(tag: .added, zh: "常醒面板显示其他应用的防休眠请求，以及对自动熄屏、定时锁屏和调暗的可能影响。仅在面板可见时刷新。", en: "The Awake dashboard shows other apps’ sleep requests and their possible effects on display sleep, timed locking and dimming. Updates only while visible."),
+            ChangelogItem(tag: .added, zh: "新增仅使用外接显示器（实验性）。开盖切换，在目标外屏确认，可单独开启外屏常亮。", en: "Added experimental External Displays Only mode. Confirm on the external display with the lid open, then optionally keep it on and unlocked.")
+        ]),
         ChangelogRelease(version: "v3.5", date: "2026-12-16", items: [
             ChangelogItem(tag: .improved, zh: "悬停趋势侧窗与指标详情窗改为纯毛玻璃背景，移除上下泛白渐隐与液态玻璃效果，大幅提升图表可读性。", en: "Switched the hover trend side panel and metric detail window to uniform frosted glass without top/bottom white glare or Liquid Glass distortion."),
             ChangelogItem(tag: .improved, zh: "重做折线图鼠标悬停详情卡：改为紧随数据点浮动的清晰卡片，更大字号展示数值、时间以及聚合区间的最低/最高值与采样数，不再遮挡顶部范围切换栏。", en: "Redesigned chart hover details into a larger point-tracking floating card showing value, timestamp, and aggregated min/max/sample count without overlapping the range switcher."),

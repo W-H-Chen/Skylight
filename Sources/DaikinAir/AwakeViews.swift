@@ -206,7 +206,7 @@ struct AwakeActionPillButton: View {
     }
 }
 
-private struct AwakeToggleItem: View {
+struct AwakeToggleItem: View {
     let title: String
     var subtitle: String? = nil
     var badgeText: String? = nil
@@ -232,6 +232,7 @@ private struct AwakeToggleItem: View {
                 Toggle("", isOn: $isOn)
                     .labelsHidden()
                     .toggleStyle(.switch)
+                    .accessibilityLabel(title)
                     .disabled(disabled)
             }
             if let subtitle, !subtitle.isEmpty {
@@ -347,6 +348,7 @@ struct AwakeDashboardView: View {
         let _ = l10n.language
         VStack(alignment: .leading, spacing: expanded ? 14 : 10) {
             heroStatusCard
+            ExternalControls(awake: awake, display: awake.external, expanded: expanded, style: cardStyle)
             LiquidGlassSegmentedBar(items: [
                 .init(title: L10n.t("使用电源供电时", "Power Adapter"), value: false),
                 .init(title: L10n.t("使用电池供电时", "Battery"), value: true)
@@ -389,9 +391,11 @@ struct AwakeDashboardView: View {
         .onAppear {
             awake.registerDashboardAppeared()
             ui.customMinutesDraft = String(awake.editing.customMinutes)
+            #if !SKYLIGHT_TEST
             awake.refreshAccessibilityStatus()
             awake.refreshLockAlertStatus()
             Task { await awake.refreshHelperStatus() }
+            #endif
         }
         .onDisappear {
             awake.registerDashboardDisappeared(owner: ui.ownerID)
@@ -413,19 +417,21 @@ struct AwakeDashboardView: View {
                     .accessibilityLabel(powerLabel)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(L10n.t("常醒", "Awake"))
-                            .font(expanded ? .title3.weight(.semibold) : .subheadline.weight(.semibold))
-                        Text(awake.statusBadgeTitle)
-                            .font(.system(size: expanded ? 11.5 : 10.5, weight: .semibold))
-                            .foregroundStyle(awake.isActive ? statusTint : .secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(
-                                (awake.isActive ? statusTint : Color.secondary).opacity(0.13),
-                                in: Capsule()
-                            )
-                            .lineLimit(1)
+                    let title = Text(L10n.t("常醒", "Awake"))
+                        .font(expanded ? .title3.weight(.semibold) : .subheadline.weight(.semibold))
+                    let badge = Text(awake.statusBadgeTitle)
+                        .font(.system(size: expanded ? 11.5 : 10.5, weight: .semibold))
+                        .foregroundStyle(awake.keepingAwake ? statusTint : .secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2.5)
+                        .background((awake.keepingAwake ? statusTint : Color.secondary).opacity(0.13),
+                                    in: RoundedRectangle(cornerRadius: 9))
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { title; badge }.fixedSize()
+                        VStack(alignment: .leading, spacing: 3) {
+                            title
+                            badge.fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     if expanded {
                         Text(triggerSummaryLine)
@@ -437,7 +443,7 @@ struct AwakeDashboardView: View {
 
                 Spacer(minLength: 8)
 
-                if expanded {
+                if expanded && awake.isActive {
                     VStack(alignment: .trailing, spacing: 1) {
                         Text(awake.formattedCountdown)
                             .font(.system(size: 24, weight: .semibold, design: .rounded))
@@ -499,6 +505,8 @@ struct AwakeDashboardView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            Divider().opacity(0.42)
+            SleepDiagnosticsView(awake: awake, diagnostics: awake.diagnostics, display: awake.external)
         }
         .padding(expanded ? 16 : 12)
         .awakeCardSurface(cornerRadius: expanded ? 16 : 13, highlighted: awake.isActive, style: cardStyle)
@@ -712,8 +720,9 @@ struct AwakeDashboardView: View {
 
     @ViewBuilder
     private func keepScreenAwakeSection(compact: Bool) -> some View {
+        let dimPaused = awake.currentDimPaused || awake.editing.mode == .bright
         let idleDimBinding = Binding<Bool>(
-            get: { awake.editing.idleDimBuiltInEnabled && awake.editing.mode != .bright },
+            get: { awake.editing.idleDimBuiltInEnabled && !dimPaused },
             set: { newValue in
                 withAnimation(.easeInOut(duration: 0.18)) {
                     awake.editing.idleDimBuiltInEnabled = newValue
@@ -775,10 +784,12 @@ struct AwakeDashboardView: View {
         case .bright:
             Text(L10n.t("保持亮屏期间暂停空闲调暗。", "Idle dimming is paused.")).font(.caption).foregroundStyle(.secondary)
         }
-        if awake.editing.mode == .lock || (awake.editing.mode != .bright && awake.editing.idleDimBuiltInEnabled) {
+        if awake.editing.mode == .lock || (!dimPaused && awake.editing.idleDimBuiltInEnabled) {
             AwakeToggleItem(
                 title: L10n.t("观看视频时暂停空闲计时", "Pause Idle Timer During Video"),
-                subtitle: L10n.t("识别到视频防熄屏请求时暂停调暗和定时锁屏。无人观看时继续播放也会延后锁屏。", "Video display requests pause dimming and timed locking, even during unattended playback."),
+                subtitle: awake.countThroughVideo && awake.editingBattery == awake.battery
+                    ? L10n.t("本次已选择播放视频也计时，原配置已保留。", "This session counts video time. Your saved preference is unchanged.")
+                    : L10n.t("识别到视频防熄屏请求时暂停调暗和定时锁屏。无人观看时继续播放也会延后锁屏。", "Video display requests pause dimming and timed locking, even during unattended playback."),
                 isOn: $awake.editing.protectVideo
             )
         }
@@ -801,9 +812,12 @@ struct AwakeDashboardView: View {
                             .labelsHidden()
                             .toggleStyle(.switch)
                     }
-                    if !compact {
+                    if awake.currentDimPaused {
+                        Text(L10n.t("仅外屏期间暂停，原设置已保留。", "Paused in external-only mode. Your setting is saved."))
+                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                    } else if !compact {
                         Text(L10n.t(
-                            "空闲达到设定时间后仅调暗 MacBook 内建屏，移动鼠标或按键立即恢复原亮度。",
+                            "空闲时调暗内建屏，不影响外屏。移动鼠标或按键恢复亮度。",
                             "Dims only the MacBook built-in panel after being idle, restoring immediately on input."
                         ))
                         .font(.caption)
@@ -812,7 +826,7 @@ struct AwakeDashboardView: View {
                     }
                 }
 
-                if awake.editing.idleDimBuiltInEnabled && awake.editing.mode != .bright {
+                if awake.editing.idleDimBuiltInEnabled && !dimPaused {
                     VStack(alignment: .leading, spacing: compact ? 8 : 9) {
                         // Brightness slider (0% - 100%)
                         VStack(alignment: .leading, spacing: 3) {
@@ -874,8 +888,8 @@ struct AwakeDashboardView: View {
                 }
 
         }
-        .disabled(awake.editing.mode == .bright)
-        .opacity(awake.editing.mode == .bright ? 0.48 : 1)
+        .disabled(dimPaused)
+        .opacity(dimPaused ? 0.48 : 1)
     }
 
     // MARK: - Unified Shortcut Trigger Card (Expanded)
@@ -1055,16 +1069,7 @@ struct AwakeDashboardView: View {
                 )
             }
 
-            AwakeToggleItem(
-                title: L10n.t("保持热点连接", "Keep Hotspot Connected"),
-                subtitle: L10n.t(
-                    "检测到手机个人热点时每分钟轻探活一次，防止空闲自动断开（普通 Wi-Fi 零开销）。",
-                    "Sends a lightweight periodic probe when on a phone hotspot to prevent idle drops."
-                ),
-                badgeText: (awake.hotspotGateway != nil && awake.editingBattery == awake.battery) ? L10n.t("保活中", "Active") : nil,
-                badgeColor: activeGreen,
-                isOn: $awake.editing.keepHotspotEnabled
-            )
+            HotspotControls(awake: awake, monitor: awake.hotspot)
 
             Divider().opacity(0.42)
 
@@ -1171,12 +1176,7 @@ struct AwakeDashboardView: View {
                             isOn: $awake.editing.showMenuBarLED
                         )
                     }
-                    AwakeToggleItem(
-                        title: L10n.t("保持热点连接", "Keep Hotspot Connected"),
-                        badgeText: (awake.hotspotGateway != nil && awake.editingBattery == awake.battery) ? L10n.t("保活中", "Active") : nil,
-                        badgeColor: activeGreen,
-                        isOn: $awake.editing.keepHotspotEnabled
-                    )
+                    HotspotControls(awake: awake, monitor: awake.hotspot)
                     Divider().opacity(0.4)
                     cliSkillPlaceholderRow
                     Divider().opacity(0.4)

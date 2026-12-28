@@ -4,26 +4,27 @@
 
 # Skylight
 
-**Keep Your MacBook Safely Awake with Lid Closed · Daikin Air Sensor (LAN / IoTCloud) · Zero-Privilege Traffic Monitor · Optical Liquid Glass Dynamic Notch**
+**Keep Your MacBook Safely Awake with Lid Closed · Daikin Air Sensor (LAN / IoTCloud) · Zero-Privilege Traffic Monitor · Optical Liquid Glass Dynamic Notch · AI Quotas and Codex Activity**
 
 [简体中文](README.md) | **English**
 
 [![macOS](https://img.shields.io/badge/macOS-13.0%2B-000000?logo=apple&logoColor=white)](https://github.com/W-H-Chen/Skylight/releases)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](https://github.com/W-H-Chen/Skylight/releases)
 [![Release](https://img.shields.io/github/v/release/W-H-Chen/Skylight?color=orange)](https://github.com/W-H-Chen/Skylight/releases)
-[![Changelog](https://img.shields.io/badge/Changelog-v3.5-green)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/Changelog-v3.8-green)](CHANGELOG.md)
 
 </div>
 
 ---
 
-**Skylight** is a native Swift macOS menu bar and Dynamic Notch utility built around three everyday Mac workflows — **keeping your Mac safely awake (even with the lid closed)**, **monitoring indoor air quality from Daikin Air Sensors**, and **tracking local network traffic with zero privileges**. Each module has its own independent master switch: turning a module off halts its polling or collector completely for zero overhead.
+**Skylight** is a native Swift menu bar and notch utility for macOS. Choose the modules you need for indoor air quality, keeping your Mac awake, local network traffic and AI subscription quotas.
 
 | Core Module | Highlights & Why It Matters |
 | :--- | :--- |
 | **Keep Your MacBook Safely Awake with Lid Closed** | Keep builds, downloads, and local servers running with the lid closed — **works out of the box even on unsigned/Ad-hoc builds** (no paid Apple Developer account required) with a hardened restricted helper and independent guard daemon that **automatically restores sleep on crash, 120s hang, or overheating**. Includes separate AC/Battery profiles, **video-playback idle pause**, lid-open lock control, and smooth preview dimming. |
 | **Daikin Air Sensor (LAN + IoTCloud)** | Designed for Daikin Air Sensors (e.g., `BRY88AB151K` / BRY88 series). Supports **multiple LAN endpoints + multiple IoTCloud MQTT accounts** (China & US nodes) with automatic online source selection, live PM2.5 / PM10 / CO₂ / Temp / Humidity / TVOC cards, and lifetime local SQLite trend charts. |
 | **Zero-Privilege Network Traffic Monitor** | No SIP changes or kernel extensions required. Real-time per-app, per-network, and per-domain traffic accounting with automatic proxy/VPN deduplication, live speed graphs, 7×24 hourly heatmaps, monthly quotas, abnormal upload alerts, and **CSV / JSON export**. |
+| **AI quotas** | View multiple Codex logins alongside other subscriptions. Set an interval for each account, get quota warnings and follow local tasks in the notch. |
 | **Optical Liquid Glass Dynamic Notch** | Built for MacBook Notch displays with Metal-accelerated live screen-edge refraction (**Liquid Glass / Gradient / Pure Black**). Hover the notch to reveal live air readings, a non-activating Awake toggle, and a live network speed pill. |
 | **History Storage Manager (v3.5)** | Inspired by Telegram Storage Usage: category donut chart, selective time-range cleanup, **lossless-aggregate history compression** (with transparent inline explanation), and a stepped maximum storage limit that automatically prunes oldest records first. |
 
@@ -49,6 +50,15 @@
 ## Feature Highlights
 
 ### 1. Keep Your MacBook Safely Awake with Lid Closed (Awake Module)
+- **Sync Keyboard Backlight** is on by default. Full dimming to 0% or external-only mode turns down the built-in keyboard light on supported Macs. Normal dimming and previews leave it alone. Manual changes and Caps Lock take priority. The panel reports issues with the private lighting interface.
+- **Status** checks idle and display sleep requests, idle lock prevention and hotspot replies under the active power profile. Low Power Mode does not turn off Awake. Lid closure, explicit software sleep and low battery can still put a Mac to sleep.
+  - Details & Repair shows effects per app and up to three recent non-maintenance sleeps from today and yesterday. Possible senders come from the same PID in the prior two minutes of local power logs. Incomplete logs can leave a sender unknown.
+  - Optional session repair retries only Skylight’s own missing assertions after two consecutive checks, up to twice. Hidden windows use a 30-second check only when repair is enabled. No global changes. A separate session choice can keep the lock and dim timers running during video playback.
+  - When enabled with Awake, hotspot checks send a single ICMP probe to a recognized local gateway about once a minute with one short retry on silence. A reply shows local reachability at that time. Internet service, reconnection and connectivity during sleep are not guaranteed.
+- **External Displays Only (experimental)**. With the lid open, connect an extended display and turn off mirroring. Choose Turn Off Built-in on that display and confirm within 15 seconds. This session-only switch works independently of Awake and the lid helper. It uses a private macOS display interface whose availability may change.
+  - Keep On & Unlocked is opt-in. Use it only in trusted spaces. Manual locking remains available. An active timed lock takes priority. An active Keep On profile controls the display directly. Stopping Awake ends the extra keep-on request without changing the external layout.
+  - Skylight attempts to restore the built-in display on timeout, target disconnect, lid close, system sleep or quit. If unconfirmed, open the lid and retry or quit Skylight. Use a visible physical screen because virtual displays and dummy plugs may also appear as monitors.
+- **Other Sleep Requests**. Both Awake windows share one sample about every 10 seconds while visible. The list describes possible effects. It cannot identify who changed the global sleep switch.
 - **Closed-Lid Operation with Layered Safety Guards**:
   - **Works without a paid Apple Developer account**: Ad-hoc/unsigned builds install a hardened restricted helper at `/Library/PrivilegedHelperTools/local.daikin.air.ha-menu.pmset` (accepting only 4 fixed actions via direct `execve`, no shell, single-user `visudo`-validated `sudoers`, per-call ownership/symlink/SHA-256 checks) paired with an independent `SkylightLid --guard` pipe monitor. Apple-signed builds automatically use macOS native `SMAppService`.
   - **Automatic Crash, Hang & Thermal Rollback**: If the app crashes (`SIGKILL`), stops heartbeating for 120 seconds, or hits critical thermal pressure (or serious pressure while closed), the guard automatically restores macOS sleep. Authorization can be revoked in one click at any time.
@@ -61,7 +71,7 @@
   - **Lock on Lid Open** toggle: when off during Closed-Lid Awake, closing the lid dims the internal backlight to 0% without triggering display-off locking so reopening wakes unlocked; when on, reopening locks immediately.
   - **Pause Idle Timer During Video Playback**: Detects display-sleep assertions from Safari/WebKit, Chromium browsers, Firefox, IINA, VLC, QuickTime, and more while excluding pure audio and paused states.
   - **Smooth Built-In Display Dimming**: Previews 35% of the brightness drop up to 5 seconds early, fades smoothly to target brightness, and restores instantly on keyboard/mouse input.
-  - Supports **Caps Lock / Custom Global Hotkeys** (with Secure Input password-field protection and CJK input-source guard), zero-subprocess Personal Hotspot keep-alive, and a non-activating Notch Awake toggle.
+  - Supports **Caps Lock / Custom Global Hotkeys** (with Secure Input password-field protection and CJK input-source guard), on-demand local hotspot probes, and a non-activating Notch Awake toggle.
 
 ### 2. Daikin Air Sensor Monitoring (LAN + IoTCloud)
 - **Dual-Channel Multi-Source Connectivity**: Manage **multiple LAN endpoints** (strict private/local host validation) and **multiple IoTCloud MQTT accounts** (`China · mqtt.fjrcn.cn` & `US · mqtt.fjrcn.com`) with automatic device discovery and online source preference.
@@ -76,9 +86,44 @@
   - **Live Throughput**: Rolling **60s / 5m / 15m** speed graph, separated LAN rate, clickable active processes, plus menu bar and Notch live speed pills.
   - **Quotas & Alerts**: Monthly/weekly/daily global limits, per-network caps, per-app rules, and **sustained abnormal upload alerts**.
 
-### 4. Optical Liquid Glass Dynamic Notch & Native macOS Polish
+### 4. AI subscriptions and local Codex activity
+
+Select the services you want in **Quota**. Use **Manage** to change them later. The bars and numbers show **remaining** quota. Hover to see the percentage used. A weekly-only plan shows one window. Reset countdowns appear alongside dates and times in your Mac’s local time zone. Click a card’s last successful update time to refresh just that account. The top refresh button checks all enabled accounts.
+
+| Subscription | Setup |
+| --- | --- |
+| Codex | The official Codex tool uses [App Server](https://learn.chatgpt.com/docs/app-server) to read limits, reset times and [available banked resets](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) for the local login and separate accounts. Skylight displays reported counts and known expirations without redeeming resets. |
+| Antigravity | Install [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) version 1.5.22 or later and sign in with Google. [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/) reports quotas by model group. A desktop-only installation or Gemini API-key login cannot supply this report. |
+| Claude, Gemini, GitHub Copilot, Cursor | Configure each service in [CodexBar](https://github.com/steipete/CodexBar), then enable it under **More subscriptions via CodexBar**. Skylight uses the bundled CLI and its default account. Available fields, authentication, Keychain or browser prompts depend on that tool’s version and settings. |
+
+**Adding accounts.** In **Quota → Manage → Add Codex account**, enter a short label and click **Sign in**. Choose the ChatGPT account in the browser. Repeat for additional accounts. Choose a label such as Work or Personal that you can share in the notch and notifications. The official client uses a separate Codex directory and Keychain entry for each additional login, leaving the local Codex account in place. Use the switch to pause checks. The account menu lets you rename, sign in again, or confirm sign-out and removal. For Antigravity, [switch accounts in agy](https://antigravity.google/docs/install/?tab=cli) and refresh its card.
+
+**Refresh intervals.** Choose a default at the top. Click an account’s interval to override it or select **Use default** to follow future changes. Other providers can opt in on their own cards or follow the default via the bell menu.
+
+| Choice | Behavior |
+| --- | --- |
+| While open (default) | Checks when needed while viewing Quota or the AI notch, approximately every 3 minutes. Closing the last view stops the checks. |
+| Adaptive | Only the local Codex login speeds up when task detection is on and tasks are active. Following the [Codex terminal’s timing](https://github.com/openai/codex/blob/966b4b198f0ab6743ef3b98460abec5cd198d910/codex-rs/tui/src/chatwidget/rate_limits.rs), it checks about every 60s, then every 30s, 15s or 5s at 25%, 10% or 1% left. Skylight uses ordinary quota windows because it cannot see the selected desktop model. |
+| Idle and other adaptive accounts | Each starts at 5 minutes, progressing to 1, 2, 5, 12 and 24 hours when usage is unchanged. A change restarts that account’s schedule at 5 minutes. |
+| Fixed | Choose 1–1440 minutes for Codex or 5–1440 minutes for other providers. Activity does not change fixed intervals. |
+
+Known resets and credit expirations can bring a check forward. Missing tools and sign-in errors pause background retries. System sleep or switching users suspends work. Opted-in background checks continue when the display is off and the Mac is awake.
+
+**Notifications.** Click the bell to enable low quota or rapid-use alerts independently. The initial thresholds are 10% remaining and a drop of 10 percentage points within 10 minutes. Choose 5, 10, 15, 20 or 25 for each. Alerts include remaining quota, a countdown, local reset time and any reported Codex reset count. Rapid-use checks require actual readings within 10 minutes, so long intervals can miss bursts. Card warnings still appear without system notification permission.
+
+Hover over the notch and click the status on the right or swipe left with two fingers. Click **Air** or swipe right to return. Click the service name to cycle through accounts, providers and model groups. For more than two tasks, click the task count to page through them. The arrow opens the Quota window. **Settings → Appearance** lets you disable the AI page or open it first when a task is active. The AI page uses a dark background or native blur and does not extend the air panel’s screen capture area.
+
+Local activity shows status and elapsed time by default. In **Quota**, you can disable activity checks or opt into titles and the latest progress text. Screen shares can expose these details. A read-only check of Codex’s local index looks for in-progress top-level tasks updated within ten minutes. Quiet tasks can disappear temporarily and client changes may affect compatibility. Skylight never takes control of a conversation.
+
+<p align="center">
+  <img src="docs/screenshots/v38-en-accounts.png" alt="Local Codex login with adaptive refresh and a separate hourly work login" width="800" /><br />
+  <img src="docs/screenshots/v38-en-notch.png" alt="AI notch with two local tasks and remaining quotas" width="514" />
+</p>
+<p align="center"><em>Sample data with task titles and progress enabled.</em></p>
+
+### 5. Optical Liquid Glass Dynamic Notch & Native macOS Polish
 - **Dynamic Notch**: Hover your MacBook notch to smoothly reveal live air readings, an Awake toggle, and live speed. Choose **Pure Black**, **Gradient**, or **Optical Liquid Glass** (Metal live screen-edge refraction with darkening, Gaussian blur, and top halo sliders + adaptive idle throttling).
-- **Customization**: Independent window/popover themes, **drag-to-reorder & show/hide module tabs** (`Air / Awake / Traffic`), 4 selectable app icons, Menu Bar & Dock icon toggles, native **Launch at Login** (`SMAppService`), and **instant Chinese / English switching**.
+- **Customization**: Independent window/popover themes, **drag-to-reorder & show/hide module tabs** (`Air / Awake / Traffic / Quota`), 4 selectable app icons, Menu Bar & Dock icon toggles, native **Launch at Login** (`SMAppService`), and **instant Chinese / English switching**.
 
 ---
 
@@ -150,7 +195,7 @@ Starting with **v2**, Skylight expanded into a unified three-module native utili
 
 ---
 
-## What's New in v3 (v3.0 – v3.5)
+## Earlier releases (v3.0 – v3.5)
 
 From **v3.0** through **v3.5**, Skylight received major upgrades focused on **closed-lid safety**, **chart readability**, and **long-term storage management**:
 
@@ -194,7 +239,7 @@ From **v3.0** through **v3.5**, Skylight received major upgrades focused on **cl
 </table>
 
 ### 4. Additional v3 Polish & Security Hardening
-- **Customizable Tab Order**: Drag to reorder or hide **Air / Awake / Traffic** tabs in Settings → Other (at least 1 tab always stays visible).
+- **Customizable Tab Order**: Drag to reorder or hide **Air / Awake / Traffic / Quota** tabs in Settings → Other (at least 1 tab always stays visible).
 - **Security & Performance Hardening**: App icon switching never mutates the signed `.app` bundle; SQLite opens with `SQLITE_OPEN_NOFOLLOW` and `0700/0600` permissions; CSV export neutralizes formula injection; Metal notch refraction throttles automatically on static frames; hidden windows release views to minimize RAM usage.
 
 ---
@@ -210,7 +255,7 @@ From **v3.0** through **v3.5**, Skylight received major upgrades focused on **cl
 ## Installation & Quick Start
 
 ### Option 1: Download Prebuilt App
-Download the latest Universal release from [GitHub Releases](https://github.com/W-H-Chen/Skylight/releases), unzip, and move `Skylight.app` to `/Applications`.
+Download `Skylight-v3.8-macOS-Universal.zip` from [GitHub Releases](https://github.com/W-H-Chen/Skylight/releases/latest). Quit any running copy, unzip the archive and move `Skylight-v3.8.app` to `/Applications`. You can upgrade directly from v3.5. The app is ad-hoc signed and has not been notarized by Apple. The release page includes a SHA-256 checksum.
 
 ### Option 2: Build from Source
 
@@ -228,7 +273,7 @@ SKYLIGHT_REGISTER=0 ./build.sh
 # Verify architectures, code signatures, and helper SHA-256 digests
 ./verify-build.sh
 
-open "build/Skylight-v3.5.app"
+open "build/Skylight-v3.8.app"
 ```
 
 > **Signing & Closed-Lid Helper**:
@@ -237,7 +282,8 @@ open "build/Skylight-v3.5.app"
 
 ## Privacy, Security & Local Data
 
-- **100% Local, Zero Telemetry**: Air history is stored at `~/Library/Application Support/Skylight/history.sqlite` and traffic history at `~/Library/Application Support/Skylight/traffic.sqlite` (`0700` dir, `0600` files, `SQLITE_OPEN_NOFOLLOW`).
+- **AI privacy**. Subscription queries, background checks and alerts are opt-in. Skylight stores aliases, random profile IDs and preferences. The official Codex tool manages separate logins in dedicated directories and Keychain. Skylight does not read credentials directly, send task text to providers or store quota or task history. Background detection only reads task status. System notifications may retain aliases and quota details. Hiding a tab leaves enabled subscriptions active. Use the account switch to stop queries.
+- **Local history**. Air history is stored at `~/Library/Application Support/Skylight/history.sqlite` and traffic history at `~/Library/Application Support/Skylight/traffic.sqlite` (`0700` dir, `0600` files, `SQLITE_OPEN_NOFOLLOW`).
 - **Credential Hygiene**: IoTCloud MQTT passwords stay strictly in session memory and are **never written to disk**; password drafts clear automatically when leaving Connection settings.
 - **Least-Privilege Helper**: The restricted lid helper accepts only 4 fixed actions (`status` / `disable` / `enable` / `displaysleepnow`), invokes `/usr/bin/pmset` directly via `execve` (zero shell), and verifies root ownership, no symlinks, and exact SHA-256 before every invocation.
 
@@ -246,7 +292,7 @@ open "build/Skylight-v3.5.app"
 ```text
 Skylight/
 ├── Sources/
-│   ├── DaikinAir/          # App source (Air, Awake, Traffic, Dynamic Notch, History Storage UI & engines)
+│   ├── DaikinAir/          # App source (Air, Awake, Traffic, Quota, Dynamic Notch, History Storage UI & engines)
 │   └── Helper/             # SkylightLid daemon/pipe guard & skylight-pmset restricted helper (C)
 ├── Resources/              # App icons, Info.plist, and LaunchDaemon plist template
 ├── Tests/                  # Swift regression tests, guard state-machine tests & cleanup tests

@@ -17,6 +17,17 @@ struct RegressionTests {
     @MainActor static func main() async {
         let tests = RegressionTests()
         testLid()
+        await testDisplays()
+        await testAwakeStatus()
+        let log = Dictionary(uniqueKeysWithValues: ChangelogRelease.all.map { ($0.version, $0.releaseURL) })
+        for version in ["v3.8", "v3.5", "v3.4.4"] {
+            checkEqual(log[version]?.path, "/W-H-Chen/Skylight/releases/tag/\(version)")
+        }
+        for version in ["v3.7", "v3.6", "v3.4", "v3.3", "v3.2.1"] {
+            checkEqual(log[version]?.path, "/W-H-Chen/Skylight/blob/v3.8/CHANGELOG.md")
+            checkEqual(log[version]?.fragment, version.replacingOccurrences(of: ".", with: "-"))
+        }
+        print("PASS: public releases and versioned changelog links for intermediate builds")
         checkEqual(RefreshUnit.days.interval(Int.max), 30 * 86400)
         checkEqual(RefreshUnit.minutes.interval(10), 600)
         checkEqual(TrafficFormatter.quotaBytes(0.05), 50_000_000)
@@ -100,6 +111,7 @@ struct RegressionTests {
         checkEqual(SkylightStatusArtwork.compactWidth, 10)
         print("PASS: partial readings, lid transitions and compact icon width")
         tests.testTabLayout()
+        await testQuota()
         var display = DeviceDisplay(name: "test")
         display.stale = false
         for (metric, reading, expected) in [(0, 1038.0, MetricTone.caution), (0, 2000, .high), (5, 2999, .caution), (1, 3, .good), (3, 30, .caution), (4, 70, .caution)] {
@@ -223,35 +235,47 @@ struct RegressionTests {
     }
 
     func testTabLayout() {
-        let expected: [AppTab] = [.air, .awake, .traffic]
+        let expected: [AppTab] = [.air, .awake, .traffic, .quota]
         checkEqual(TabLayout().visible, expected)
-        checkEqual(TabLayout([Int.min, 0, 4, 1, 1, 2]).visible, expected)
-        checkEqual(TabLayout([-1, -2, -3]).visible, [.air])
+        checkEqual(TabLayout([Int.min, Int.max, 0, 4, -4, 1, 1, 2]).visible, expected)
+        checkEqual(TabLayout([-1, -2, -3, -5]).visible, [.air])
+        checkEqual(TabLayout([-1, -2, -3]).visible, [.air, .quota])
+        checkEqual(TabLayout([-1, -2, -3, 5]).visible, [.quota])
+        checkEqual(TabLayout([3, -2, 1]).visible, [.traffic, .air, .quota])
+        checkEqual(TabLayout([3, -2, 1]).encoded, [3, -2, 1, 5])
+        var checked = 0
         for first in expected {
             for second in expected where first != second {
-                let order = [first, second] + expected.filter { $0 != first && $0 != second }
-                for mask in 0..<7 {
-                    var layout = TabLayout(order.map { $0.rawValue + 1 })
-                    for tab in order where mask & (1 << tab.rawValue) != 0 { layout.toggle(tab) }
-                    checkEqual(layout.visible, order.filter { mask & (1 << $0.rawValue) == 0 })
-                    checkEqual(TabLayout(layout.encoded), layout)
-                    if layout.visible.count == 1 {
-                        let last = layout.visible[0]
-                        layout.toggle(last)
-                        checkEqual(layout.visible, [last])
+                for third in expected where third != first && third != second {
+                    let head = [first, second, third]
+                    let order = head + expected.filter { !head.contains($0) }
+                    for mask in 0..<15 {
+                        var layout = TabLayout(order.map { $0.rawValue + 1 })
+                        for (i, tab) in order.enumerated() where mask & (1 << i) != 0 { layout.toggle(tab) }
+                        checkEqual(layout.visible, order.indices.filter { mask & (1 << $0) == 0 }.map { order[$0] })
+                        checkEqual(TabLayout(layout.encoded), layout)
+                        if layout.visible.count == 1 {
+                            let last = layout.visible[0]
+                            layout.toggle(last)
+                            checkEqual(layout.visible, [last])
+                        }
+                        layout.move(first, by: 3)
+                        checkEqual(layout.order, [second, third, order[3], first])
+                        layout.move(first, by: Int.max)
+                        layout.move(first, by: Int.min)
+                        layout.move(first, by: -3)
+                        checkEqual(layout.order, order)
+                        layout.move(first, by: 1)
+                        checkEqual(layout.order[0], second)
+                        layout.move(first, by: -1)
+                        checkEqual(layout.order, order)
+                        checked += 1
                     }
-                    layout.move(first, by: 2)
-                    checkEqual(layout.order, [second, order[2], first])
-                    layout.move(first, by: -2)
-                    checkEqual(layout.order, order)
-                    layout.move(first, by: 1)
-                    checkEqual(layout.order[0], second)
-                    layout.move(first, by: -1)
-                    checkEqual(layout.order, order)
                 }
             }
         }
-        print("PASS: 42 tab configurations, restore, invalid preferences and last-tab protection")
+        checkEqual(checked, 360)
+        print("PASS: 360 tab configurations, legacy migration, invalid preferences and last-tab protection")
     }
 
     func testStorage() {

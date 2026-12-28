@@ -1,9 +1,56 @@
-# Changelog / 更新日志
+# 更新日志 / Changelog
 
-All notable changes to **Skylight** (macOS menu bar & notch air quality monitor for **Daikin Air Sensors**) will be documented in this file.  
-本文件记录 **Skylight**（面向**大金空气传感器**的 macOS 状态栏与刘海屏空气质量监测工具）的所有重要版本更新内容。
+Skylight 是一个 macOS 菜单栏和刘海工具，支持空气监测、常醒、网络流量和 AI 订阅额度。
+
+Skylight brings air quality, Awake, network traffic and AI quotas to the macOS menu bar and notch.
 
 ---
+
+## [v3.8](https://github.com/W-H-Chen/Skylight/releases/tag/v3.8) · Build 50 · 2026-12-28
+
+从 v3.5 可直接升级。下方的 [v3.7](#v3-7) 和 [v3.6](#v3-6) 是中间构建，相关功能随 v3.8 首次公开发布。
+
+### 额度与双页刘海
+
+- **多账号**　「额度」可同时显示本机 Codex 账号和多个独立登录。为每个账号起一个别名，查看 5 小时、每周及各模型组的剩余额度。卡片显示上次成功更新时间，点时间只刷新该账号。
+- **刷新频率**　每个账号可跟随默认、仅查看时查询、设置固定间隔或选择自适应。只有正在执行任务的本机 Codex 账号会加速，普通额度剩余不超过 25%、10%、1% 时，查询间隔从约 60 秒缩短至 30、15、5 秒。其他自适应账号和空闲账号各自从 5 分钟逐步延长到 1、2、5、12、24 小时，用量变化后回到 5 分钟。
+- **提醒和重置**　可分别开启低额度及消耗过快提醒。初始阈值为剩余 10%，或 10 分钟内下降 10 个百分点。重置倒计时与本地日期时间同时展示。Codex 重置卡只显示服务提供的数量和已知到期日，不自动兑换。
+- **其他订阅**　Antigravity 读取已登录的 agy 当前账号，换号后手动刷新。另可通过 CodexBar 接入 Claude、Gemini、GitHub Copilot 和 Cursor。周期和可读字段以服务实际返回为准。
+- **刘海和菜单栏**　点刘海右侧状态或双指横滑切换空气和 AI。AI 页随任务数调整大小，可轮换账号和模型组。四个标签同时显示时，菜单栏小窗会加宽。原有标签顺序和隐藏设置保留。
+- **隐私与开销**　联网订阅、后台查询、系统提醒和任务原文默认关闭。后台活动检测只读本机任务状态，多个界面共享查询。系统休眠和切换用户时暂停检查。
+- **常醒**　新增外接显示器独立使用模式（实验性）、键盘背光联动、休眠记录和热点诊断。修复打包校验脚本偶尔误判临时签名的问题。
+
+### Quota and two notch pages
+
+You can upgrade directly from v3.5. This release includes the changes from the intermediate [v3.7](#v3-7) and [v3.6](#v3-6) builds.
+
+- **Multiple accounts.** View your local Codex login alongside separate named accounts. Each card shows remaining five-hour, weekly and model-specific limits when reported. Click its last successful update time to refresh just that account.
+- **Independent intervals.** Use the default, check while open, set a fixed interval or select Adaptive. Only local Codex tasks speed up checks. As ordinary quota reaches 25%, 10% and 1% remaining, the interval drops from about 60 seconds to 30, 15 and 5 seconds. Idle and additional adaptive accounts progress independently from 5 minutes to 1, 2, 5, 12 and 24 hours. Usage changes restart that account at 5 minutes.
+- **Alerts and resets.** Optional warnings start at 10% remaining or a drop of 10 percentage points within 10 minutes. Check reset countdowns alongside local dates and times. Codex reset counts and known expirations are view-only.
+- **Other services.** Antigravity follows the current agy login. Refresh after switching accounts. Connect Claude, Gemini, GitHub Copilot and Cursor through CodexBar. Available windows depend on provider reports.
+- **Notch and menu bar.** Click the status or swipe horizontally between Air and AI. The AI page adapts to local task count and cycles through accounts and model groups. The menu widens for four tabs and preserves existing tab preferences.
+- **Privacy and performance.** Network queries, background refresh, system alerts and task text are opt-in. Background detection reads local task status only. Views share results and checks pause during sleep or user switching.
+- **Awake.** This release also adds experimental external-only display mode, keyboard backlight control, sleep records and hotspot diagnostics. The build verifier now correctly identifies ad-hoc signing.
+
+<a name="v3-7"></a>
+
+## [v3.7] - 2026-12-25
+
+- 修复不锁屏、内建屏调到 0% 时键盘仍亮的问题。仅外屏模式也支持联动。默认开启，可单独关闭，保留 Caps Lock 状态和手动调亮。
+- 新增常醒请求核对、低电量模式提示、逐个应用的影响分析、最近三次休眠原因及本地热点网关的实际探测结果。休眠来源为同一时段的进程匹配，可能无法识别。
+- 在「影响与增强」中可单独开启本次自动修复和视频播放期间照常计时。仅尝试补回自身防空闲休眠或防熄屏请求，保留手动锁屏、主动休眠和系统保护。
+- Sync the built-in keyboard light with full panel dimming and external-only mode. The option defaults on and respects Caps Lock and manual brightness changes.
+- Verify Awake requests, show Low Power Mode, explain each app’s possible impact, and show up to three recent sleeps and the local hotspot gateway’s actual reply. Software sleep attribution is an estimate.
+- Details & Repair adds opt-in session controls for bounded self-repair and counting video time. Manual locking, explicit sleep and system protection remain available.
+
+<a name="v3-6"></a>
+
+## [v3.6] - 2026-12-24
+
+- 常醒面板列出其他应用的防休眠请求和可能受影响的设置。两窗口共用可见时采样，区分全局休眠设置和各进程的请求。
+- 新增实验性「仅使用外接显示器」与单独的外屏常亮开关。切换前后需在外屏确认，自动恢复时保留定时锁屏，重新计算内建屏调暗时间。
+- The Awake dashboard shares a visibility-driven list of sleep requests and their possible effects across both windows. Global sleep settings are reported separately.
+- Added experimental External Displays Only with optional Keep On & Unlocked. Confirm on the target before and after switching. Restoration restarts the dimming delay while preserving timed locks.
 
 ## [v3.5] - 2026-12-16
 
@@ -73,6 +120,8 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 
 ---
 
+<a name="v3-4"></a>
+
 ## [v3.4] - 2026-12-16
 
 - 可提前选择「合盖关闭常醒，恢复系统默认睡眠」。本次选择跨供电切换，暂停其他定时和合盖防睡眠，保留电池与电源偏好。取消、手动结束或合盖后恢复原配置。
@@ -97,6 +146,8 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 - Other settings show combined history size. Confirm to prune records older than 90 days and compact, or opt into daily checks at 512 MiB. Automatic deletion defaults off.
 - Adapt hardware polling and reduce copies in one-second traffic sampling. Metal refraction skips redundant frames and backs off on static content.
 
+<a name="v3-3"></a>
+
 ## [v3.3] - 2026-12-16
 
 - 常醒新增「观看视频时暂停空闲计时」，电源、电池可分别设置。默认开启。识别到播放器的防熄屏请求时暂停应用调暗和定时锁屏，请求结束后重新计时。后台播放也可能延后锁屏，部分播放器无法识别。
@@ -114,6 +165,8 @@ All notable changes to **Skylight** (macOS menu bar & notch air quality monitor 
 - Keep one-second traffic counters while reducing idle queries, zero-byte writes and cache use. Limit retained SQLite journals and aggregate long-range charts without deleting records.
 
 ---
+
+<a name="v3-2-1"></a>
 
 ## [v3.2.1] - 2026-12-16
 

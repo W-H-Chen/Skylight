@@ -9,3 +9,5 @@ DerivedData/
 xcuserdata/
 .env
 *.local
+# Local verification notes can contain machine details and links to build/.
+/VALIDATION-v*.md

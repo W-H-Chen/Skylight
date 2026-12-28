@@ -42,11 +42,13 @@ for icon in Resources/AppIcon.icns Resources/AppIcon-{night,pearl,breeze,sunrise
 done
 echo "All app icon resources verified"
 shasum -a 256 "$archive"
-if codesign -dv "$app" 2>&1 | grep -q 'TeamIdentifier=not set'; then
+# Capture all output before matching. With pipefail, grep -q can close the
+# pipe while codesign is still writing and misclassify an ad-hoc build.
+sig_info="$(codesign -dvv "$app" 2>&1)"
+if grep -Fqx 'Signature=adhoc' <<<"$sig_info" && grep -Fqx 'TeamIdentifier=not set' <<<"$sig_info"; then
   echo "Ad-hoc package. Restricted helper (skylight-pmset + pipe guard) enabled."
 else
   flags=()
-  sig_info="$(codesign -dvv "$app" 2>&1)"
   if [[ "${SKYLIGHT_LOCAL_DEVELOPMENT:-auto}" == 1 ]] || \
      ([[ "${SKYLIGHT_LOCAL_DEVELOPMENT:-auto}" == "auto" ]] && grep -q '^Authority=Apple Development:' <<<"$sig_info"); then
     flags=(-D SKYLIGHT_LOCAL_DEVELOPMENT)

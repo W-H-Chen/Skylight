@@ -1,18 +1,23 @@
 import SwiftUI
 
 struct TabLayout: Equatable {
-    static let defaults: [AppTab] = [.air, .awake, .traffic]
+    static let defaults: [AppTab] = [.air, .awake, .traffic, .quota]
     private(set) var order: [AppTab] = []
     private(set) var hidden: Set<AppTab> = []
     var visible: [AppTab] { order.filter { !hidden.contains($0) } }
     var encoded: [Int] { order.map { (hidden.contains($0) ? -1 : 1) * ($0.rawValue + 1) } }
 
     init(_ values: [Int] = []) {
-        for value in values where (-3...3).contains(value) {
-            guard let tab = AppTab(rawValue: abs(value) - 1), !order.contains(tab) else { continue }
+        // The signed identifiers are persisted. 4 belongs to Settings and is never a dashboard tab.
+        for value in values where value != Int.min {
+            guard let tab = AppTab(rawValue: abs(value) - 1), Self.defaults.contains(tab),
+                  !order.contains(tab) else { continue }
             order.append(tab)
             if value < 0 { hidden.insert(tab) }
         }
+        // Repair an invalid legacy layout before adding Quota. An upgrade should
+        // never unexpectedly leave Quota as the only visible dashboard.
+        if !order.contains(.quota), hidden.isSuperset(of: [.air, .awake, .traffic]) { hidden.remove(.air) }
         for tab in Self.defaults where !order.contains(tab) { order.append(tab) }
         if visible.isEmpty { hidden.remove(.air) }
     }
@@ -24,7 +29,7 @@ struct TabLayout: Equatable {
     }
 
     mutating func move(_ tab: AppTab, by step: Int) {
-        guard let i = order.firstIndex(of: tab), order.indices.contains(i + step) else { return }
+        guard let i = order.firstIndex(of: tab), step >= -i, step < order.count - i else { return }
         order.remove(at: i)
         order.insert(tab, at: i + step)
     }
@@ -99,7 +104,7 @@ struct TabArrangement: View {
                     let shown = !layout.hidden.contains(tab)
                     let last = shown && layout.visible.count == 1
                     HStack(spacing: 6) {
-                        Image(systemName: tab == .air ? "wind" : (tab == .awake ? "bolt.fill" : "chart.xyaxis.line"))
+                        Image(systemName: tab.symbol)
                             .frame(width: 20).foregroundStyle(shown ? Color.accentColor : .secondary)
                         Text(tab.title).foregroundStyle(shown ? Color.primary : .secondary)
                         Spacer()
