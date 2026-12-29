@@ -33,6 +33,16 @@ final class QuotaMonitor: ObservableObject {
     typealias Permission = @Sendable (Bool) async -> Bool
     typealias Delivery = @Sendable (QuotaNotice, String, String) async -> Bool
 
+    @Published var displayPreferences: QuotaDisplayPreferences {
+        didSet {
+            if oldValue != displayPreferences, let data = try? JSONEncoder().encode(displayPreferences) {
+                defaults.set(data, forKey: "quotaDisplay.v1")
+            }
+        }
+    }
+    @Published var dashboardProvider: QuotaProvider = .codex
+    @Published var notchProvider: QuotaProvider = .codex
+    @Published private(set) var panels: QuotaPanelLayout
     @Published private(set) var enabled: Set<QuotaProvider>
     @Published private(set) var states: [QuotaTarget: ProviderState] = [:]
     @Published private(set) var profiles: [CodexProfile]
@@ -108,6 +118,10 @@ final class QuotaMonitor: ObservableObject {
          delivery: @escaping Delivery = { await QuotaNotifications.deliver($0, label: $1, key: $2) },
          listenForChanges: Bool = true) {
         self.defaults = defaults
+        displayPreferences = defaults.data(forKey: "quotaDisplay.v1").flatMap {
+            try? JSONDecoder().decode(QuotaDisplayPreferences.self, from: $0)
+        } ?? .init()
+        panels = QuotaPanelLayout(rawValue: defaults.string(forKey: "quotaPanelLayout.v1") ?? "") ?? .activityFirst
         self.fetch = fetch ?? { [pool] in QuotaClient.fetch($0, pool: pool, cancelled: $1) }
         self.read = read
         self.accountRunner = accountRunner
@@ -183,8 +197,27 @@ final class QuotaMonitor: ObservableObject {
         return list
     }
     var fetching: Bool { states.values.contains { $0.running } }
-    var needsQuota: Bool { !suspended && !screenOff && !surfaces.isDisjoint(with: [.menu, .window, .ai, .orbAI]) }
-    var needsActivity: Bool { !suspended && !screenOff && activityEnabled && !surfaces.isEmpty }
+    func arrange(_ layout: QuotaPanelLayout) {
+        guard layout != panels, managing == nil else { return }
+        panels = layout
+        defaults.set(layout.rawValue, forKey: "quotaPanelLayout.v1")
+        update()
+    }
+
+    // Dashboard preferences never suppress a visible notch, orb, or scheduled check.
+    private var dashboardVisible: Bool { surfaces.contains(.menu) || surfaces.contains(.window) }
+    var needsQuota: Bool {
+        !suspended && !screenOff && (surfaces.contains(.ai) || surfaces.contains(.orbAI)
+            || (dashboardVisible && panels != .activityOnly))
+    }
+    private var taskListVisible: Bool {
+        !suspended && !screenOff && activityEnabled &&
+            ((dashboardVisible && panels != .quotaOnly) || surfaces.contains(.ai) || surfaces.contains(.orbAI))
+    }
+    var needsActivity: Bool {
+        taskListVisible || (!suspended && !screenOff && activityEnabled &&
+            (surfaces.contains(.air) || surfaces.contains(.orbAir)))
+    }
     // Activity comes from the default local Codex home. A separate sign-in
     // never inherits this signal, even if its quota changes at the same time.
     var adaptsToTasks: Bool { enabled.contains(.codex) && options.effectiveMinutes(for: .codex) == -1 && activityEnabled }
@@ -446,7 +479,7 @@ final class QuotaMonitor: ObservableObject {
             wake.stop()
             wakeRequested = nil
         }
-        if !readingAllowed || readingDetails != (needsQuota && showDetails) {
+        if !readingAllowed || readingDetails != (taskListVisible && showDetails) {
             clearActivity(keepAnonymous: needsActivity)
         }
         if !needsActivity && activity != nil { activity = nil }
@@ -469,7 +502,7 @@ final class QuotaMonitor: ObservableObject {
         } else if activity != nil {
             activity = nil
         }
-        let pending = keepAnonymous && needsQuota && showDetails && activity != nil
+        let pending = keepAnonymous && taskListVisible && showDetails && activity != nil
         if awaitingDetails != pending { awaitingDetails = pending }
     }
 
@@ -495,7 +528,7 @@ final class QuotaMonitor: ObservableObject {
         guard let last = lastActivity, last <= now.addingTimeInterval(5) else { return now }
         if needsActivity {
             if activity == nil { return now }
-            return last.addingTimeInterval(needsQuota ? 3 : 8)
+            return last.addingTimeInterval(taskListVisible ? 3 : 8)
         }
         if localBusy { return last.addingTimeInterval(5) }
         if summaryObserving, let resume = islandCounts.resume {
@@ -556,7 +589,7 @@ final class QuotaMonitor: ObservableObject {
         lastActivity = now
         wakeRequested = nil
         let generation = sequence
-        let detail = needsQuota && showDetails
+        let detail = taskListVisible && showDetails
         readingDetails = detail
         let foreground = needsActivity
         let task = Task.detached(priority: .utility) { [read] in
@@ -566,7 +599,7 @@ final class QuotaMonitor: ObservableObject {
             let value = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             guard let self, self.sequence == generation, !Task.isCancelled else { return }
             self.activityJob = nil
-            guard self.readingAllowed, !detail || (self.needsQuota && self.showDetails) else { return }
+            guard self.readingAllowed, !detail || (self.taskListVisible && self.showDetails) else { return }
             if self.needsActivity && value != self.activity { self.activity = value }
             if self.awaitingDetails { self.awaitingDetails = false }
             let now = Date()

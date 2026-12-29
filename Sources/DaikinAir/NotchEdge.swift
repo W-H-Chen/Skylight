@@ -21,9 +21,9 @@ extension NotchGeometry {
             point.y >= entry.minY && point.y <= entry.maxY
     }
 
-    func resized(page: NotchPage, tasks: Int, hasQuota: Bool) -> Self {
+    func resized(page: NotchPage, tasks: Int, hasQuota: Bool, quotaRows: Int = 1) -> Self {
         Self(screen: screenFrame, cutout: cutout.minX...cutout.maxX, height: cutout.height,
-             style: style, page: page, taskCount: tasks, hasQuota: hasQuota, edgeHandle: edgeHandle)
+             style: style, page: page, taskCount: tasks, hasQuota: hasQuota, quotaRows: quotaRows, edgeHandle: edgeHandle)
     }
 
     var gripFrame: CGRect {

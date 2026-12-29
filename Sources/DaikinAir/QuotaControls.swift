@@ -17,7 +17,7 @@ struct QuotaActions: View {
         .disabled(monitor.fetching || monitor.refreshLocked)
         .accessibilityLabel(L10n.t("刷新额度", "Refresh quotas"))
         .help(L10n.t("刷新已开启的订阅", "Refresh connected subscriptions"))
-        Button(configuring ? L10n.t("完成", "Done") : L10n.t("管理", "Manage")) {
+        Button(configuring ? L10n.t("完成", "Done") : L10n.t("账号", "Accounts")) {
             configuring.toggle()
         }
         .controlSize(.small)
@@ -137,6 +137,7 @@ struct QuotaControls: View {
     let style: PopoverBackgroundStyle
     let compact: Bool
     @Binding var configuring: Bool
+    @Binding var editingPanels: Bool
     @MainActor private final class Options: ObservableObject {
         @Published var expanded: Bool
         init(expanded: Bool) { self.expanded = expanded }
@@ -144,7 +145,9 @@ struct QuotaControls: View {
     @StateObject private var ui: Options
 
     init(monitor: QuotaMonitor, style: PopoverBackgroundStyle, expanded: Bool = false,
-         compact: Bool = false, configuring: Binding<Bool> = .constant(false)) {
+         compact: Bool = false, configuring: Binding<Bool> = .constant(false),
+         editingPanels: Binding<Bool> = .constant(false)) {
+        _editingPanels = editingPanels
         self.compact = compact
         _configuring = configuring
         self.monitor = monitor
@@ -162,9 +165,9 @@ struct QuotaControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: compact ? 8 : 12) {
-                Text(L10n.t("AI 订阅", "AI subscriptions"))
-                    .font(compact ? .headline : .title2.weight(.semibold))
-                    .lineLimit(1).minimumScaleFactor(0.85)
+                if editingPanels {
+                    Text(L10n.t("管理板块", "Edit sections")).font(.headline)
+                }
                 Spacer(minLength: 0)
                 Button {
                     ui.expanded.toggle()
@@ -184,9 +187,14 @@ struct QuotaControls: View {
                 .font(.callout)
                 .help(L10n.t("额度提醒", "Quota alerts"))
                 .accessibilityLabel(L10n.t("额度提醒", "Quota alerts"))
-                if !monitor.targets.isEmpty {
-                    QuotaActions(monitor: monitor, configuring: $configuring)
+                Button(editingPanels ? L10n.t("完成", "Done") : L10n.t("管理", "Manage")) {
+                    ui.expanded = false
+                    configuring = false
+                    editingPanels.toggle()
                 }
+                .disabled(monitor.managing != nil)
+                .help(L10n.t("调整板块的顺序和显示", "Reorder or hide sections"))
+                .controlSize(.small).fixedSize()
             }
             .frame(minHeight: 24)
             if ui.expanded {

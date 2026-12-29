@@ -46,7 +46,9 @@ struct HistoryStorageView: View {
     var body: some View {
         let _ = meter.language
         VStack(alignment: .leading, spacing: 0) {
-            header
+            StoragePanelHeader(title: L10n.t("历史存储", "History Storage"),
+                               subtitle: L10n.t("管理空气质量与流量历史数据库占用", "Manage air quality and traffic history database usage"),
+                               busy: meter.storageBusy, refresh: meter.refreshStorageBreakdown, onClose: onClose)
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
                 .padding(.bottom, 12)
@@ -90,18 +92,7 @@ struct HistoryStorageView: View {
                 .background(Color.accentColor.opacity(0.10))
             }
         }
-        .frame(width: 476)
-        .background {
-            ZStack {
-                PanelBackdrop()
-                Color(nsColor: .windowBackgroundColor).opacity(0.48)
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.85)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .modifier(StoragePanelSurface())
         .onAppear { meter.refreshStorageBreakdown() }
         .alert(
             L10n.t("确认降低最大存储上限？", "Lower Maximum Storage Limit?"),
@@ -148,38 +139,6 @@ struct HistoryStorageView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.t("历史存储", "History Storage"))
-                    .font(.system(size: 16, weight: .semibold))
-                Text(L10n.t("管理空气质量与流量历史数据库占用", "Manage air quality and traffic history database usage"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            if meter.storageBusy {
-                ProgressView()
-                    .controlSize(.small)
-                    .padding(.trailing, 4)
-            } else {
-                Button {
-                    meter.refreshStorageBreakdown()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(Color.primary.opacity(0.06)))
-                }
-                .buttonStyle(.plain)
-                .help(L10n.t("刷新存储统计", "Refresh storage usage"))
-            }
-            TrafficLightCloseCircleButton(action: onClose)
-        }
-        .overlay(WindowGrip().padding(.trailing, 72))
-    }
-
     private var donutHeaderSection: some View {
         VStack(spacing: 10) {
             StorageDonutChart(
@@ -222,81 +181,7 @@ struct HistoryStorageView: View {
     }
 
     private var categoryListCard: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(StorageCategory.allCases.enumerated()), id: \.element.id) { idx, category in
-                categoryRow(category)
-                if idx < StorageCategory.allCases.count - 1 {
-                    Divider().opacity(0.35).padding(.leading, 40)
-                }
-            }
-        }
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(Color.primary.opacity(0.045))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
-        )
-    }
-
-    private func categoryRow(_ category: StorageCategory) -> some View {
-        let isSelected = ui.selectedCategories.contains(category)
-        let bytes = breakdown.bytes(for: category)
-        let rows = breakdown.rows(for: category)
-        let pct = breakdown.totalBytes > 0 ? (Double(bytes) / Double(breakdown.totalBytes)) * 100.0 : 0.0
-        let tint = Self.color(for: category)
-
-        return Button {
-            if isSelected {
-                ui.selectedCategories.remove(category)
-            } else {
-                ui.selectedCategories.insert(category)
-            }
-        } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle()
-                        .fill(isSelected ? tint : Color.clear)
-                        .frame(width: 20, height: 20)
-                    Circle()
-                        .strokeBorder(isSelected ? tint : Color.secondary.opacity(0.45), lineWidth: 1.5)
-                        .frame(width: 20, height: 20)
-                    if isSelected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 1.5) {
-                    HStack(spacing: 6) {
-                        Text(category.title)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.primary)
-                        Text(String(format: "%.1f%%", pct))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    Text(L10n.t("\(formatCount(rows)) 条记录", "\(formatCount(rows)) records"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .monospacedDigit()
-                }
-
-                Spacer(minLength: 8)
-
-                Text(HistoryMaintenance.formatBytes(bytes))
-                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        StorageCategoryList(breakdown: breakdown, categories: StorageCategory.allCases, selected: $ui.selectedCategories)
     }
 
     private var maintenanceCard: some View {
@@ -563,6 +448,155 @@ struct HistoryStorageView: View {
         case .trafficHosts: return Color(red: 0.95, green: 0.58, blue: 0.16)
         case .trafficAlerts: return Color(red: 0.65, green: 0.42, blue: 0.94)
         }
+    }
+}
+
+struct StoragePanelSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(width: 476)
+            .background {
+                ZStack {
+                    PanelBackdrop()
+                    Color(nsColor: .windowBackgroundColor).opacity(0.48)
+                }
+            }
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.85)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+}
+
+struct StoragePanelHeader: View {
+    let title: String
+    let subtitle: String
+    let busy: Bool
+    let refresh: (() -> Void)?
+    let onClose: () -> Void
+    var body: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if busy {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.trailing, 4)
+            } else if let refresh {
+                Button {
+                    refresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.primary.opacity(0.06)))
+                }
+                .buttonStyle(.plain)
+                .help(L10n.t("刷新存储统计", "Refresh storage usage"))
+            }
+            TrafficLightCloseCircleButton(action: onClose)
+        }
+        .overlay(WindowGrip().padding(.trailing, 72))
+    }
+}
+
+struct StorageCheckmark: View {
+    let isSelected: Bool
+    let tint: Color
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(isSelected ? tint : Color.clear)
+                .frame(width: 20, height: 20)
+            Circle()
+                .strokeBorder(isSelected ? tint : Color.secondary.opacity(0.45), lineWidth: 1.5)
+                .frame(width: 20, height: 20)
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+        }
+    }
+}
+
+struct StorageCategoryList: View {
+    let breakdown: StorageBreakdown
+    let categories: [StorageCategory]
+    @Binding var selected: Set<StorageCategory>
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(categories.enumerated()), id: \.element.id) { idx, category in
+                categoryRow(category)
+                if idx < categories.count - 1 {
+                    Divider().opacity(0.35).padding(.leading, 40)
+                }
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(Color.primary.opacity(0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
+        )
+    }
+
+    private func categoryRow(_ category: StorageCategory) -> some View {
+        let isSelected = selected.contains(category)
+        let bytes = breakdown.bytes(for: category)
+        let rows = breakdown.rows(for: category)
+        let pct = breakdown.totalBytes > 0 ? (Double(bytes) / Double(breakdown.totalBytes)) * 100.0 : 0.0
+        let tint = HistoryStorageView.color(for: category)
+
+        return Button {
+            if isSelected {
+                selected.remove(category)
+            } else {
+                selected.insert(category)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                StorageCheckmark(isSelected: isSelected, tint: tint)
+                VStack(alignment: .leading, spacing: 1.5) {
+                    HStack(spacing: 6) {
+                        Text(category.title)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.primary)
+                        Text(String(format: "%.1f%%", pct))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Text(L10n.t("\(rows.formatted()) 条记录", "\(rows.formatted()) records"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
+
+                Spacer(minLength: 8)
+
+                Text(HistoryMaintenance.formatBytes(bytes))
+                    .font(.system(size: 12.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

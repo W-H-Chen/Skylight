@@ -191,6 +191,10 @@ struct NotchGeometry {
     static let shoulder: CGFloat = 11
     static let liquidCorner: CGFloat = 28
     static let quotaHeight: CGFloat = 55
+    static let maxQuotaRows = 3
+    static func quotaAreaHeight(rows: Int) -> CGFloat {
+        quotaHeight + CGFloat(min(max(1, rows), maxQuotaRows) - 1) * (quotaHeight + 9)
+    }
     static let hintHeight: CGFloat = 20
     static let rowHeight: CGFloat = 34
     static let rowSpacing: CGFloat = 8
@@ -223,7 +227,7 @@ struct NotchGeometry {
     let page: NotchPage
 
     init(screen: CGRect, cutout: ClosedRange<CGFloat>, height: CGFloat, style: NotchStyle = .gradient,
-         page: NotchPage = .air, taskCount: Int = 0, hasQuota: Bool = true, edgeHandle: Bool = false) {
+         page: NotchPage = .air, taskCount: Int = 0, hasQuota: Bool = true, quotaRows: Int = 1, edgeHandle: Bool = false) {
         self.screenFrame = screen
         self.edgeHandle = edgeHandle
         self.style = style
@@ -233,7 +237,7 @@ struct NotchGeometry {
         let extraRim: CGFloat = style == .liquid ? 8 : 0
         // Leave room for both page and Awake controls on wider cutouts.
         let width = (page == .air ? max(312, self.cutout.width + 132) : max(426, self.cutout.width + 188)) + 2 * extraRim
-        let header = hasQuota ? Self.quotaHeight : Self.hintHeight
+        let header = hasQuota ? Self.quotaAreaHeight(rows: quotaRows) : Self.hintHeight
         let visible = min(max(taskCount, 0), Self.maxVisibleTasks)
         let rows = visible == 0 ? 22 : CGFloat(visible) * Self.rowStride - Self.rowSpacing
         // The last 4 pt inside the row already fall below the caption. The
@@ -588,8 +592,7 @@ final class NotchDisplay: ObservableObject {
             openQuota()
         }
         tasksSub = meter.quota.$activity.map { $0?.tasks.count }.removeDuplicates()
-            .combineLatest(meter.quota.$enabled.map { !$0.isEmpty }.removeDuplicates(),
-                           meter.quota.$profiles.map { $0.contains { $0.connected && $0.enabled } }.removeDuplicates())
+            .combineLatest(meter.quota.$enabled, meter.quota.$profiles, meter.quota.$displayPreferences)
             .receive(on: RunLoop.main).sink { [weak self] _ in self?.syncTasks() }
         pageSub = meter.$notchShowQuota.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] enabled in
@@ -825,7 +828,7 @@ final class NotchDisplay: ObservableObject {
     private func resize(_ page: NotchPage, animate: Bool = true) {
         guard let meter, let old = geometry else { return }
         let next = old.resized(page: page, tasks: meter.quota.activity?.tasks.count ?? 0,
-                               hasQuota: !meter.quota.targets.isEmpty)
+                               hasQuota: !meter.quota.targets.isEmpty, quotaRows: meter.quota.notchRows)
         guard next.surface != old.surface || old.page != page else { return }
         geometry = next
         hover.resized(from: old, to: next, pointer: NSEvent.mouseLocation)

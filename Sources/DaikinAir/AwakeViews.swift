@@ -206,9 +206,101 @@ struct AwakeActionPillButton: View {
     }
 }
 
+struct AwakeInfo: View {
+    let message: String
+    var body: some View {
+        Image(systemName: "info.circle").font(.system(size: 12))
+            .foregroundStyle(.secondary).frame(width: 18, height: 18)
+            .background(HelpAnchor(message: message))
+            .accessibilityElement(children: .ignore).accessibilityLabel(message)
+    }
+
+    // A passive child window keeps the menu open and never steals focus or mouse events.
+    private struct HelpAnchor: NSViewRepresentable {
+        let message: String
+        func makeNSView(context: Context) -> AnchorView { AnchorView() }
+        func updateNSView(_ view: AnchorView, context: Context) {
+            if view.message != message { view.dismiss(); view.message = message }
+        }
+        static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.dismiss() }
+    }
+
+    final class AnchorView: NSView {
+        var message = ""
+        private var pending: Task<Void, Never>?
+        private var bubble: NSPanel?
+        private var area: NSTrackingArea?
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area { removeTrackingArea(area) }
+            let tracking = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                          owner: self, userInfo: nil)
+            area = tracking
+            addTrackingArea(tracking)
+        }
+        override func mouseEntered(with event: NSEvent) {
+            dismiss()
+            pending = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(170)) } catch { return }
+                self?.present()
+            }
+        }
+        override func mouseExited(with event: NSEvent) { dismiss() }
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            dismiss()
+            super.viewWillMove(toWindow: newWindow)
+        }
+        func dismiss() {
+            pending?.cancel()
+            pending = nil
+            NotificationCenter.default.removeObserver(self)
+            if let bubble {
+                bubble.parent?.removeChildWindow(bubble)
+                bubble.orderOut(nil)
+                self.bubble = nil
+            }
+        }
+        @objc private func hide(_ notification: Notification) { dismiss() }
+        private func present() {
+            guard let window, window.isVisible,
+                  visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else { return }
+            let bounds = (window.screen?.visibleFrame ?? window.frame).insetBy(dx: 8, dy: 8)
+            guard bounds.width >= 100, bounds.height >= 40 else { return }
+            let anchor = window.convertToScreen(convert(self.bounds, to: nil))
+            let host = NSHostingView(rootView: Text(message).font(.callout).lineSpacing(2)
+                .frame(width: min(242, bounds.width - 24), alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true).padding(12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)))
+            let size = host.fittingSize
+            let below = anchor.minY - size.height - 6
+            let origin = CGPoint(x: max(bounds.minX, min(anchor.midX - size.width / 2, bounds.maxX - size.width)),
+                                 y: below >= bounds.minY ? below : min(bounds.maxY - size.height, anchor.maxY + 6))
+            let panel = NSPanel(contentRect: CGRect(origin: origin, size: size),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.ignoresMouseEvents = true
+            panel.backgroundColor = .clear
+            panel.isOpaque = false
+            panel.hasShadow = true
+            panel.appearance = effectiveAppearance
+            panel.contentView = host
+            bubble = panel
+            window.addChildWindow(panel, ordered: .above)
+            for name in [NSWindow.willCloseNotification, NSWindow.didResignKeyNotification,
+                         NSWindow.didChangeOcclusionStateNotification, NSWindow.willMoveNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(hide(_:)), name: name, object: window)
+            }
+            if let clip = enclosingScrollView?.contentView {
+                NotificationCenter.default.addObserver(self, selector: #selector(hide(_:)), name: NSView.boundsDidChangeNotification, object: clip)
+            }
+        }
+    }
+}
+
 struct AwakeToggleItem: View {
     let title: String
     var subtitle: String? = nil
+    var inline: Bool = false
     var badgeText: String? = nil
     var badgeColor: Color = .secondary
     @Binding var isOn: Bool
@@ -220,6 +312,7 @@ struct AwakeToggleItem: View {
                 Text(title)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(disabled ? .secondary : .primary)
+                if let subtitle, !inline, !subtitle.isEmpty { AwakeInfo(message: subtitle) }
                 if let badgeText, !badgeText.isEmpty {
                     Text(badgeText)
                         .font(.system(size: 10, weight: .semibold))
@@ -235,7 +328,7 @@ struct AwakeToggleItem: View {
                     .accessibilityLabel(title)
                     .disabled(disabled)
             }
-            if let subtitle, !subtitle.isEmpty {
+            if let subtitle, inline, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -348,7 +441,6 @@ struct AwakeDashboardView: View {
         let _ = l10n.language
         VStack(alignment: .leading, spacing: expanded ? 14 : 10) {
             heroStatusCard
-            ExternalControls(awake: awake, display: awake.external, expanded: expanded, style: cardStyle)
             LiquidGlassSegmentedBar(items: [
                 .init(title: L10n.t("使用电源供电时", "Power Adapter"), value: false),
                 .init(title: L10n.t("使用电池供电时", "Battery"), value: true)
@@ -379,6 +471,7 @@ struct AwakeDashboardView: View {
 
                     VStack(alignment: .leading, spacing: 14) {
                         sleepAndScreenCard
+                        popoverAdvancedSection
                     }
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
@@ -520,7 +613,7 @@ struct AwakeDashboardView: View {
             parts.append(hotkey.displayString)
         }
         parts.append(L10n.t("界面开关", "UI Toggle"))
-        parts.append(L10n.t("刘海左上角图标", "Notch Top-Left Icon"))
+        parts.append(L10n.t("灵动显示中的常醒图标", "Awake in Dynamic Display"))
         return L10n.t("触发方式：", "Triggers: ") + parts.joined(separator: " · ")
     }
 
@@ -699,7 +792,7 @@ struct AwakeDashboardView: View {
             AwakeToggleItem(
                 title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"),
                 subtitle: L10n.t("开启后开盖立即锁屏；关闭且启用合盖不休眠时，合盖仅关闭背光并保持不锁屏（仅建议在安全环境关闭）。", "Locks immediately on lid open. When off with Closed-Lid Awake enabled, closing dims backlight without locking (trusted environments only)."),
-                isOn: $awake.editing.lockOnLidOpen
+                inline: true, isOn: $awake.editing.lockOnLidOpen
             )
             if awake.lockAlertsUnavailable && awake.isActive && (awake.editing.lockOnLidOpen || awake.editing.mode == .lock) {
                 Text(L10n.t("锁屏失败通知未授权（不影响锁屏本身），可在系统设置中允许通知。", "Lock-failure alerts need Notification permission (locking itself still works)."))
@@ -784,21 +877,13 @@ struct AwakeDashboardView: View {
         case .bright:
             Text(L10n.t("保持亮屏期间暂停空闲调暗。", "Idle dimming is paused.")).font(.caption).foregroundStyle(.secondary)
         }
-        if awake.editing.mode == .lock || (!dimPaused && awake.editing.idleDimBuiltInEnabled) {
-            AwakeToggleItem(
-                title: L10n.t("观看视频时暂停空闲计时", "Pause Idle Timer During Video"),
-                subtitle: awake.countThroughVideo && awake.editingBattery == awake.battery
-                    ? L10n.t("本次已选择播放视频也计时，原配置已保留。", "This session counts video time. Your saved preference is unchanged.")
-                    : L10n.t("识别到视频防熄屏请求时暂停调暗和定时锁屏。无人观看时继续播放也会延后锁屏。", "Video display requests pause dimming and timed locking, even during unattended playback."),
-                isOn: $awake.editing.protectVideo
-            )
-        }
         Divider().opacity(0.4)
         VStack(alignment: .leading, spacing: compact ? 8 : 10) {
                 VStack(alignment: .leading, spacing: 3.5) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(L10n.t("空闲时调暗内建屏背光", "Dim Built-In Display When Idle"))
                             .font(.system(size: compact ? 12.5 : 13, weight: .medium))
+                        AwakeInfo(message: L10n.t("只调暗内建屏，移动鼠标或按键即可恢复。调到 0% 时，可在高级设置中让键盘背光同步熄灭。", "Dims only the built-in display. Move the pointer or press a key to restore it. At 0%, keyboard lighting can turn off too. See Advanced Settings."))
                         if awake.isIdleDimmed && awake.editingBattery == awake.battery {
                             Text(L10n.t("已调暗", "Dimmed"))
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -815,14 +900,6 @@ struct AwakeDashboardView: View {
                     if awake.currentDimPaused {
                         Text(L10n.t("仅外屏期间暂停，原设置已保留。", "Paused in external-only mode. Your setting is saved."))
                             .font(.caption).fixedSize(horizontal: false, vertical: true)
-                    } else if !compact {
-                        Text(L10n.t(
-                            "空闲时调暗内建屏，不影响外屏。移动鼠标或按键恢复亮度。",
-                            "Dims only the MacBook built-in panel after being idle, restoring immediately on input."
-                        ))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
@@ -915,7 +992,7 @@ struct AwakeDashboardView: View {
 
         AwakeToggleItem(
             title: L10n.t("快捷键开关", "Keyboard Shortcut"),
-            subtitle: compact ? nil : L10n.t(
+            subtitle: L10n.t(
                 "开启后可用键盘快捷方式随时开关常醒（默认 Caps Lock，也可切换为自定义组合键）。",
                 "Enable keyboard toggling for Awake (defaults to Caps Lock, or switch to a custom shortcut)."
             ),
@@ -938,7 +1015,7 @@ struct AwakeDashboardView: View {
                 if awake.editing.shortcutMode == .capsLock {
                     AwakeToggleItem(
                         title: L10n.t("防止大写转换", "Prevent All-Caps Typing"),
-                        subtitle: compact ? nil : L10n.t(
+                        subtitle: L10n.t(
                             "开启 Caps Lock 时阻止输入变大写（Shift 仍可大写；密码框自动临时避让）。需要辅助功能权限。",
                             "Prevents uppercase letters when Caps Lock is on (Shift still works; auto-pauses in password fields)."
                         ),
@@ -951,7 +1028,7 @@ struct AwakeDashboardView: View {
 
                     AwakeToggleItem(
                         title: L10n.t("防 Caps Lock 同步关闭", "Ignore Remote Caps Lock Off"),
-                        subtitle: compact ? nil : L10n.t(
+                        subtitle: L10n.t(
                             "合盖时，即使远程连接等导致 Caps Lock 关闭，也会自动恢复并保持常醒。",
                             "Keeps Awake active while lid is closed even if remote sessions clear Caps Lock."
                         ),
@@ -1125,7 +1202,7 @@ struct AwakeDashboardView: View {
             AwakeToggleItem(
                 title: L10n.t("开盖时自动锁屏", "Lock on Lid Open"),
                 subtitle: L10n.t("开启后开盖立即锁屏；关闭且启用合盖不休眠时，合盖仅关闭背光并保持不锁屏（仅建议在安全环境关闭）。", "Locks immediately on lid open. When off with Closed-Lid Awake enabled, closing dims backlight without locking (trusted environments only)."),
-                isOn: $awake.editing.lockOnLidOpen
+                inline: true, isOn: $awake.editing.lockOnLidOpen
             )
             if awake.lockAlertsUnavailable && awake.isActive && (awake.editing.lockOnLidOpen || awake.editing.mode == .lock) {
                 Text(L10n.t("锁屏失败通知未授权（不影响锁屏本身），可在系统设置中允许通知。", "Lock-failure alerts need Notification permission (locking itself still works)."))
@@ -1164,23 +1241,41 @@ struct AwakeDashboardView: View {
             }
             .buttonStyle(.plain)
 
+            if !ui.showPopoverAdvanced {
+                ExternalStatus(display: awake.external) { ui.showPopoverAdvanced = true }
+                KeyboardRecoveryNotice(light: awake.keyboard)
+            }
             if ui.showPopoverAdvanced {
                 Divider()
                     .opacity(0.42)
                     .padding(.horizontal, 12)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Group {
+                    ExternalControls(awake: awake, display: awake.external, expanded: expanded, style: cardStyle, embedded: true)
+                    Divider().opacity(0.4)
+                    KeyboardControls(awake: awake, light: awake.keyboard)
+                    Divider().opacity(0.4)
+                    AwakeToggleItem(
+                        title: L10n.t("观看视频时暂停空闲计时", "Pause Idle Timer During Video"),
+                        subtitle: L10n.t("识别到视频防熄屏请求后，暂停空闲调暗和定时锁屏。无人观看时继续播放也会延后锁屏。", "Video display requests pause dimming and timed locking, even during unattended playback."),
+                        isOn: $awake.editing.protectVideo
+                    )
+                    if awake.countThroughVideo && awake.editingBattery == awake.battery {
+                        Text(L10n.t("本次已选择播放视频也计时，原配置已保留。", "This session counts video time. Your preference is saved."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !expanded {
+                        Divider().opacity(0.4)
                         AwakeToggleItem(
                             title: L10n.t("菜单栏常醒状态", "Menu Bar Awake Icon"),
                             isOn: $awake.editing.showMenuBarLED
                         )
+                        HotspotControls(awake: awake, monitor: awake.hotspot)
+                        Divider().opacity(0.4)
+                        cliSkillPlaceholderRow
+                        Divider().opacity(0.4)
+                        shortcutControlSection(compact: true)
                     }
-                    HotspotControls(awake: awake, monitor: awake.hotspot)
-                    Divider().opacity(0.4)
-                    cliSkillPlaceholderRow
-                    Divider().opacity(0.4)
-                    shortcutControlSection(compact: true)
                 }
                 .padding(12)
                 .transition(.opacity)

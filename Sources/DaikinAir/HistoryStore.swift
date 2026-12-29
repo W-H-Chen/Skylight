@@ -56,6 +56,7 @@ struct HistoryPoint: Identifiable {
 
 final class HistoryStore: @unchecked Sendable {
     private let database: OpaquePointer
+    let backupPath: String
     private let queue = DispatchQueue(label: "local.skylight.history.store", qos: .utility)
 
     init?(url: URL? = nil) {
@@ -93,6 +94,7 @@ final class HistoryStore: @unchecked Sendable {
             return nil
         }
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: resolvedPath)
+        backupPath = resolvedPath
         let schema = """
             CREATE TABLE IF NOT EXISTS measurements(
                 device TEXT NOT NULL, metric INTEGER NOT NULL, bucket INTEGER NOT NULL,

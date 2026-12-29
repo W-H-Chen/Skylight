@@ -9,12 +9,16 @@ import AppKit
         _ = NSApp.setActivationPolicy(.prohibited)
         NSApp.finishLaunching()
         let lang = L10n.current.rawValue
+        let output = URL(fileURLWithPath: "build/validation411/assets", isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let suite = "Skylight.GuideAssets." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let monitor = QuotaMonitor(defaults: defaults, fetch: { _,_ in .failure(.missingTool) }, read: { _ in .ready([]) },
                                    accountRunner: { _,_,_,_ in .failure(.cancelled) }, permission: { _ in false },
                                    delivery: { _,_,_ in false }, listenForChanges: false)
+        // Offscreen AppKit snapshots cannot composite the backdrop behind Liquid Glass.
+        UserDefaults.standard.register(defaults: ["awakeCardStyle": "normal"])
         let samples = GuideSamples()
         let work = CodexProfile(id: UUID(), label: L10n.t("工作", "Work"), connected: true, enabled: true)
         var pro = samples.quota
@@ -25,6 +29,9 @@ import AppKit
         var options = QuotaOptions()
         options.setInterval(-1, for: .codex)
         options.setInterval(60, for: work.target)
+        // Apply the example order before seeding static readings so no scheduled
+        // check can replace them with the unavailable-tool fixture.
+        monitor.arrange(.quotaFirst)
         monitor.preview([.codex: .init(snapshot: samples.quota)], tasks: Array(samples.tasks.prefix(2)),
                         extra: [(work, .init(snapshot: pro))], config: options)
         var air = samples.air
@@ -78,7 +85,7 @@ import AppKit
             selection(view)
             NSGraphicsContext.current!.cgContext.draw(rep.cgImage!, in: CGRect(origin: .zero, size: size))
             NSGraphicsContext.restoreGraphicsState()
-            let url = URL(fileURLWithPath: "build/validation40/\(lang)-\(name).png")
+            let url = output.appendingPathComponent("\(lang)-\(name).png")
             try! paper.representation(using: .png, properties: [:])!.write(to: url)
             print(name, size)
         }

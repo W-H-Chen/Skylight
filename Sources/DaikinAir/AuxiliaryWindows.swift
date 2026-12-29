@@ -33,7 +33,7 @@ final class DetailPanel: NSPanel {
 
 @MainActor
 final class AuxiliaryWindows: NSObject, NSWindowDelegate {
-    enum Kind { case quota, alerts, clear, metric, storage }
+    enum Kind { case quota, alerts, clear, metric, storage, backup }
     static let shared = AuxiliaryWindows()
     private var panels: [Kind: NSPanel] = [:]
 
@@ -55,7 +55,7 @@ final class AuxiliaryWindows: NSObject, NSWindowDelegate {
 
     func present<V: View>(_ kind: Kind, title: String, @ViewBuilder content: () -> V) {
         let parent = NSApp.keyWindow
-        let borderless = (kind == .metric || kind == .storage)
+        let borderless = (kind == .metric || kind == .storage || kind == .backup)
         let view = NSHostingView(rootView: content().overlay {
             if !borderless { WindowEdges(top: 14, bottom: 16) }
         })
@@ -63,7 +63,7 @@ final class AuxiliaryWindows: NSObject, NSWindowDelegate {
             ? DetailPanel(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
             : NSPanel(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false))
         if let detailPanel = panel as? DetailPanel {
-            detailPanel.dragTrailingInset = (kind == .storage ? 92 : 62)
+            detailPanel.dragTrailingInset = (kind == .metric ? 62 : 92)
         }
         if borderless {
             view.wantsLayer = true

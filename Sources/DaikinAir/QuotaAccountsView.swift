@@ -103,6 +103,9 @@ struct CodexProfilesView: View {
             Text(L10n.t("新账号由 Codex 单独保存在系统钥匙串中，不切换本机登录。添加后点「…」改名、分组或贴标签。",
                         "Codex saves each sign-in separately in Keychain. Your local login stays active. Use … to rename, group or tag an account."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if monitor.states[.codex]?.error == .missingTool || monitor.profileIssues.values.contains(.missingTool) {
+                CLIInstallOptions(provider: .codex, upgrade: false)
+            }
             // A code must be visible immediately, including when the list is long.
             if let pending = monitor.profiles.first(where: { $0.id == monitor.managing }) {
                 account(pending.target, profile: pending)

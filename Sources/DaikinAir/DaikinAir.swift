@@ -157,19 +157,29 @@ enum AppearanceSection: CaseIterable {
     var title: String {
         switch self {
         case .menuBar: return L10n.t("状态栏", "Menu Bar")
-        case .notch: return L10n.t("刘海", "Notch")
+        case .notch: return L10n.t("灵动显示", "Dynamic Display")
         case .general: return L10n.t("通用", "General")
         }
     }
 }
 
+enum ActivitySection: CaseIterable {
+    case display, connection
+    var title: String {
+        switch self {
+        case .display: return L10n.t("灵动显示", "Dynamic Display")
+        case .connection: return L10n.t("连接", "Connection")
+        }
+    }
+}
+
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case connection, appearance, other, about
+    case activity, appearance, other, about
 
     var id: Self { self }
     var title: String {
         switch self {
-        case .connection: return L10n.t("连接", "Connection")
+        case .activity: return L10n.t("活动", "Activity")
         case .appearance: return L10n.t("外观", "Appearance")
         case .other: return L10n.t("其他", "Other")
         case .about: return L10n.t("关于", "About")
@@ -475,6 +485,23 @@ struct DeviceDisplay {
             if !editing && !tabLayout.visible.contains(activeTab) { setActiveTab(returnTab) }
         }
     }
+    @Published var showingTabHint = false
+    private var firstMenuVisit = false
+
+    func menuVisibilityChanged(_ visible: Bool) {
+        if visible {
+            guard WelcomeGuide.consumeTabHint(in: .standard) else { return }
+            firstMenuVisit = true
+            settingsCategory = .other
+            showingTabHint = true
+            setActiveTab(.settings, animated: false)
+        } else if firstMenuVisit {
+            firstMenuVisit = false
+            showingTabHint = false
+            if editing && settingsCategory == .other { setActiveTab(returnTab, animated: false) }
+        }
+    }
+
     private var previousTab: AppTab = .air
     var returnTab: AppTab { tabLayout.visible.contains(previousTab) ? previousTab : (tabLayout.visible.first ?? .air) }
     func toggleSettings() { setActiveTab(editing ? returnTab : .settings) }
@@ -587,10 +614,19 @@ struct DeviceDisplay {
     @Published var appearanceSection: AppearanceSection = .menuBar {
         didSet { if appearanceSection != .notch { notchPreview = false } }
     }
-    @Published var settingsCategory: SettingsCategory = .connection {
+    @Published var activitySection: ActivitySection = .display {
         didSet {
+            if activitySection != .connection && !cloudAddingBusy { cloudDraftPassword = "" }
+        }
+    }
+    @Published var settingsCategory: SettingsCategory = .activity {
+        didSet {
+            if settingsCategory != .other && firstMenuVisit {
+                firstMenuVisit = false
+                showingTabHint = false
+            }
             if settingsCategory != .appearance { notchPreview = false }
-            if settingsCategory != .connection && !cloudAddingBusy {
+            if settingsCategory != .activity && !cloudAddingBusy {
                 cloudDraftPassword = ""
             }
         }
@@ -1122,6 +1158,15 @@ struct DeviceDisplay {
         }
     }
 
+    var backupStores: BackupStores { .init(air: historyStore, traffic: traffic.backupStore) }
+
+    func refreshRestoredHistory() {
+        pointsCache.removeAll()
+        historyRevision += 1
+        traffic.refreshAllSnapshots()
+        refreshStorageBreakdown()
+    }
+
     func showStorageManager() {
         storageStatusMessage = ""
         refreshStorageBreakdown()
@@ -1224,6 +1269,10 @@ struct DeviceDisplay {
 
     func setActiveTab(_ tab: AppTab, animated: Bool = true) {
         guard tab != activeTab, tab == .settings || tabLayout.visible.contains(tab) else { return }
+        if tab != .settings && firstMenuVisit {
+            firstMenuVisit = false
+            showingTabHint = false
+        }
         if tab == .settings { previousTab = activeTab } else { notchPreview = false }
         if tab != .air {
             HoverChartController.shared.hideImmediately()
@@ -2307,14 +2356,15 @@ struct LiquidGlassMenuDropdown<MenuItems: View>: View {
     }
 }
 
-private protocol AppearanceChoice: CaseIterable, Hashable {
+protocol AppearanceChoice: CaseIterable, Hashable {
     var title: String { get }
 }
 extension PopoverBackgroundStyle: AppearanceChoice {}
 extension AppearanceSection: AppearanceChoice {}
+extension ActivitySection: AppearanceChoice {}
 extension PanelHome: AppearanceChoice {}
 
-private struct AppearanceChoices<Option: AppearanceChoice>: View {
+struct AppearanceChoices<Option: AppearanceChoice>: View {
     @Binding var selection: Option
     @Environment(\.accessibilityReduceMotion) private var reduce
     var body: some View {
@@ -2993,7 +3043,7 @@ private struct PopoverBackgroundSurface: View {
 }
 
 private struct SettingsCategoryItemButton: View {
-    let category: SettingsCategory
+    let title: String
     let isSelected: Bool
     let vertical: Bool
     let action: () -> Void
@@ -3001,7 +3051,7 @@ private struct SettingsCategoryItemButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(category.title)
+            Text(title)
                 .font(.system(size: vertical ? 14 : 13, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(
                     isSelected
@@ -3012,10 +3062,27 @@ private struct SettingsCategoryItemButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.12)) {
                 hoverState.hovering = hovering
             }
+        }
+    }
+}
+
+private struct SettingsSubchoices<Option: AppearanceChoice>: View {
+    @Binding var selection: Option
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    var body: some View {
+        HStack(spacing: 22) {
+            Spacer(minLength: 0)
+            ForEach(Array(Option.allCases), id: \.self) { item in
+                SettingsCategoryItemButton(title: item.title, isSelected: selection == item, vertical: false) {
+                    withAnimation(reduce ? nil : .easeOut(duration: 0.16)) { selection = item }
+                }
+            }
+            Spacer(minLength: 0)
         }
     }
 }
@@ -3031,7 +3098,7 @@ private struct SettingsCategorySelector: View {
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(SettingsCategory.allCases) { category in
                     SettingsCategoryItemButton(
-                        category: category,
+                        title: category.title,
                         isSelected: selection == category,
                         vertical: true
                     ) {
@@ -3047,7 +3114,7 @@ private struct SettingsCategorySelector: View {
                 Spacer(minLength: 0)
                 ForEach(SettingsCategory.allCases) { category in
                     SettingsCategoryItemButton(
-                        category: category,
+                        title: category.title,
                         isSelected: selection == category,
                         vertical: false
                     ) {
@@ -3191,7 +3258,7 @@ struct Panel: View {
                     .transition(.opacity.combined(with: .offset(y: 5)))
             }
 
-            footerSection
+            if meter.activeTab != .air || meter.hasAnyDataSource || !meter.devices.isEmpty { footerSection }
         }
         .padding(.horizontal, expanded ? chromeMargin : 16)
         .padding(.top, expanded ? topMargin : 14)
@@ -3209,7 +3276,21 @@ struct Panel: View {
     private var selectedPage: some View {
         switch meter.activeTab {
         case .air:
-            readingsContent
+            if meter.hasAnyDataSource || !meter.devices.isEmpty {
+                readingsContent
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "sensor.fill").font(.largeTitle).foregroundStyle(Color.accentColor)
+                    Text(L10n.t("连接大金空气传感器", "Connect a Daikin air sensor")).font(.headline)
+                    Text(L10n.t("通过局域网或 IoTCloud 连接设备，查看空气质量和历史趋势。", "Connect over your local network or IoTCloud to see air quality and history."))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(L10n.t("前往连接设置", "Open Connection Settings")) {
+                        meter.activitySection = .connection
+                        meter.settingsCategory = .activity
+                        meter.setActiveTab(.settings)
+                    }.buttonStyle(.borderedProminent)
+                }.multilineTextAlignment(.center).padding(22).frame(maxWidth: .infinity)
+            }
         case .awake:
             let dashboard = AwakeDashboardView(awake: meter.awake, expanded: expanded,
                                                cardStyle: meter.awakeCardStyle)
@@ -3421,8 +3502,12 @@ struct Panel: View {
     @ViewBuilder
     private var activeSettingsPane: some View {
         switch meter.settingsCategory {
-        case .connection:
-            connectionSettingsPane
+        case .activity:
+            VStack(alignment: .leading, spacing: 14) {
+                SettingsSubchoices(selection: $meter.activitySection)
+                if meter.activitySection == .display { dynamicDisplaySettings }
+                else { connectionSettingsPane }
+            }
         case .appearance:
             appearanceSettingsPane
         case .other:
@@ -3440,6 +3525,8 @@ struct Panel: View {
             : Color(red: 0.22, green: 0.78, blue: 0.45)
 
         return VStack(alignment: .leading, spacing: 14) {
+            Label(L10n.t("这里仅用于连接大金空气传感器。使用其他功能无需连接。", "These settings are only for Daikin air sensors. Other features work without one."), systemImage: "info.circle")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Text(L10n.t("当前连接状态", "Connection Status"))
@@ -3685,7 +3772,7 @@ struct Panel: View {
     private var appearanceSettingsPane: some View {
         let _ = meter.language
         return VStack(alignment: .leading, spacing: 12) {
-            AppearanceChoices(selection: $meter.appearanceSection)
+            SettingsSubchoices(selection: $meter.appearanceSection)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(L10n.t("外观分类", "Appearance section"))
             switch meter.appearanceSection {
@@ -3790,20 +3877,31 @@ struct Panel: View {
         }
     }
 
-    private var notchAppearance: some View {
+    private var dynamicDisplaySettings: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SettingsSwitchRow(title: L10n.t("内建屏幕刘海面板", "Built-in Notch Panel"), isOn: $meter.notchEnabled)
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 9) {
+                SettingsSwitchRow(title: L10n.t("内建屏幕刘海面板", "Built-in Notch Panel"), isOn: $meter.notchEnabled)
                 SettingsSwitchRow(title: L10n.t("无刘海屏幕顶部把手", "Top Handle on Displays Without a Notch"),
                                   isOn: $meter.edgeHandleEnabled)
-                Text(L10n.t("包括外接屏。把指针顶到屏幕上边缘正中，停留约半秒展开。移开自动收起。",
-                            "On a flat display, including an external one, hold the pointer against the top center for half a second. Move away to hide."))
+                Text(L10n.t("外接屏和无刘海屏幕上，将指针移到屏幕顶边正中，停留约半秒展开。移开自动收起。",
+                            "On external or notchless displays, hold the pointer at the top center edge for half a second. Move away to hide."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            Divider()
             IslandOptions(meter: meter)
-            if meter.notchShowQuota || meter.islandEnabled {
-                Divider().opacity(0.45)
-                VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            VStack(alignment: .leading, spacing: 9) {
+                Text(L10n.t("面板内容与交互", "Panel content and controls")).font(.headline)
+                SettingsSwitchRow(title: L10n.t("显示 AI 额度页", "Show AI Quota Page"), isOn: $meter.notchShowQuota)
+                if meter.notchShowQuota {
+                    DynamicQuotaOptions(monitor: meter.quota)
+                    Divider()
+                }
+                SettingsSwitchRow(title: L10n.t("显示实时网速", "Show Live Speed"), isOn: $meter.notchShowTraffic)
+                SettingsSwitchRow(title: L10n.t("触控板震动", "Trackpad Haptics"), isOn: $meter.notchHaptics)
+                Text(L10n.t("刘海和顶部把手在展开、切页时轻震。悬浮球只在切页时轻震。", "The notch and handle give feedback on open and page changes. The orb only gives feedback on page changes."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if meter.notchShowQuota || meter.islandEnabled {
                     Text(L10n.t("默认首页", "Default Page")).font(.system(size: 13))
                     AppearanceChoices(selection: $meter.panelHome).frame(height: 28)
                     Text(meter.panelHome == .tasks
@@ -3812,73 +3910,62 @@ struct Panel: View {
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            if meter.orbEnabled || meter.edgeHandleEnabled || (meter.notchEnabled && NotchDisplay.screen != nil) {
-                Divider().opacity(0.45)
-                SettingsSwitchRow(title: L10n.t("刘海面板投影", "Notch Panel Shadow"), isOn: $meter.notchShadow)
-                SettingsSwitchRow(title: L10n.t("触控板震动", "Trackpad Haptics"), isOn: $meter.notchHaptics)
-                Text(L10n.t("刘海和顶部把手在展开、切页时轻震。悬浮球只在切页时轻震。", "The notch and handle give feedback on open and page changes. The orb only gives feedback on page changes."))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                SettingsSwitchRow(title: L10n.t("刘海显示实时网速", "Show Live Speed in Notch"), isOn: $meter.notchShowTraffic)
-                SettingsSwitchRow(title: L10n.t("显示 AI 额度页", "Show AI Quota Page"), isOn: $meter.notchShowQuota)
-                if meter.notchShowQuota {
-                    Text(L10n.t("点击 AI 或空气，或用双指横滑切页。任务隐私和订阅在「额度」中管理。",
-                                "Click AI or Air, or swipe sideways with two fingers. Manage privacy and subscriptions in Quota."))
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+        }
+    }
 
-                HStack(spacing: 10) {
-                    Text(L10n.t("刘海外观", "Notch Style"))
-                        .font(.system(size: 13))
-                    Spacer(minLength: 8)
-                    LiquidGlassMenuDropdown(
-                        title: meter.notchStyle.title,
-                        fontSize: 12.5,
-                        minWidth: 136
-                    ) {
-                        ForEach(NotchStyle.allCases) { style in
-                            Button {
-                                meter.notchStyle = style
-                            } label: {
-                                if meter.notchStyle == style {
-                                    Label(style.title, systemImage: "checkmark")
-                                } else {
-                                    Text(style.title)
-                                }
+    private var notchAppearance: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSwitchRow(title: L10n.t("面板投影", "Panel Shadow"), isOn: $meter.notchShadow)
+            HStack(spacing: 10) {
+                Text(L10n.t("面板外观", "Panel Style"))
+                    .font(.system(size: 13))
+                Spacer(minLength: 8)
+                LiquidGlassMenuDropdown(
+                    title: meter.notchStyle.title,
+                    fontSize: 12.5,
+                    minWidth: 136
+                ) {
+                    ForEach(NotchStyle.allCases) { style in
+                        Button {
+                            meter.notchStyle = style
+                        } label: {
+                            if meter.notchStyle == style {
+                                Label(style.title, systemImage: "checkmark")
+                            } else {
+                                Text(style.title)
                             }
                         }
                     }
                 }
-
-                SettingsSwitchRow(title: L10n.t("预览效果", "Preview"), isOn: $meter.notchPreview)
-                    .onDisappear { meter.notchPreview = false }
-
-                if meter.notchStyle == .liquid {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(L10n.t("液态玻璃调节", "Liquid Glass Tuning"))
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Button(L10n.t("恢复默认", "Reset")) { meter.resetLiquidGlassDefaults() }
-                                .buttonStyle(.link)
-                                .font(.caption)
-                        }
-                        if #available(macOS 14, *), !meter.refractionPermission {
-                            AdaptiveSecondaryButton(title: L10n.t("授权屏幕录制以启用实时边缘折射…", "Grant Screen Recording for Live Refraction…")) {
-                                meter.enableNotchRefraction()
-                            }
-                            Text(L10n.t("授权后可实时采样并折射面板边缘画面；修改权限后请重启应用。", "Allows real-time edge sampling & refraction; relaunch after granting permission."))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        LiquidSliderRow(title: L10n.t("背景压暗", "Darkening"), value: $meter.liquidDarkening,
-                                        defaultValue: Meter.defaultLiquidDarkening)
-                        LiquidSliderRow(title: L10n.t("高斯模糊", "Gaussian Blur"), value: $meter.liquidBlur,
-                                        defaultValue: Meter.defaultLiquidBlur)
-                        LiquidSliderRow(title: L10n.t("顶部黑晕", "Top Halo"), value: $meter.liquidHalo,
-                                        defaultValue: Meter.defaultLiquidHalo)
+            }
+            SettingsSwitchRow(title: L10n.t("预览效果", "Preview"), isOn: $meter.notchPreview)
+                .onDisappear { meter.notchPreview = false }
+            if meter.notchStyle == .liquid {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(L10n.t("液态玻璃调节", "Liquid Glass Tuning"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button(L10n.t("恢复默认", "Reset")) { meter.resetLiquidGlassDefaults() }
+                            .buttonStyle(.link)
+                            .font(.caption)
                     }
-                    .padding(.top, 2)
+                    if #available(macOS 14, *), !meter.refractionPermission {
+                        AdaptiveSecondaryButton(title: L10n.t("授权屏幕录制以启用实时边缘折射…", "Grant Screen Recording for Live Refraction…")) {
+                            meter.enableNotchRefraction()
+                        }
+                        Text(L10n.t("授权后可实时采样并折射面板边缘画面；修改权限后请重启应用。", "Allows real-time edge sampling & refraction; relaunch after granting permission."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    LiquidSliderRow(title: L10n.t("背景压暗", "Darkening"), value: $meter.liquidDarkening,
+                                    defaultValue: Meter.defaultLiquidDarkening)
+                    LiquidSliderRow(title: L10n.t("高斯模糊", "Gaussian Blur"), value: $meter.liquidBlur,
+                                    defaultValue: Meter.defaultLiquidBlur)
+                    LiquidSliderRow(title: L10n.t("顶部黑晕", "Top Halo"), value: $meter.liquidHalo,
+                                    defaultValue: Meter.defaultLiquidHalo)
                 }
+                .padding(.top, 2)
             }
         }
     }
@@ -3900,7 +3987,22 @@ struct Panel: View {
             set: { meter.setLaunchAtLogin($0) }
         )
         return VStack(alignment: .leading, spacing: 12) {
-            TabArrangement(layout: $meter.tabLayout)
+            VStack(alignment: .leading, spacing: 10) {
+                if meter.showingTabHint {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "slider.horizontal.3").foregroundStyle(Color.accentColor)
+                        Text(L10n.t("关闭不用的标签，拖动右侧的双横线调整顺序。", "Hide unused tabs or drag the handles to reorder them."))
+                            .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button(L10n.t("知道了", "Got it")) { meter.showingTabHint = false }
+                            .buttonStyle(.link).fixedSize()
+                    }
+                }
+                TabArrangement(layout: $meter.tabLayout)
+            }
+            .padding(meter.showingTabHint ? 10 : 0)
+            .background(Color.accentColor.opacity(meter.showingTabHint ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.accentColor.opacity(meter.showingTabHint ? 0.65 : 0), lineWidth: 1.5).allowsHitTesting(false))
             Divider().opacity(0.5)
             Button {
                 meter.showStorageManager()
@@ -3945,6 +4047,7 @@ struct Panel: View {
             }
             .buttonStyle(.plain)
             .onAppear { meter.refreshStorageBreakdown() }
+            BackupSettingsRow(meter: meter)
             Divider().opacity(0.5)
             HStack(spacing: 10) {
                 Text(L10n.t("语言", "Language"))
@@ -4701,6 +4804,7 @@ struct SkylightApp: App {
 
     init() {
         let welcome = WelcomeGuide.shouldOffer(in: .standard)
+        if welcome { WelcomeGuide.scheduleTabHint(in: .standard) }
         CloudSessionStore.loadSessionInput()
         let meter = Meter()
         let notch = NotchDisplay()
@@ -4823,12 +4927,20 @@ struct MenuAppearanceProbe: NSViewRepresentable {
 }
 
 struct MenuPanel: View {
+    @MainActor private final class Model: ObservableObject { @Published var value = false }
+    @StateObject private var model = Model()
     @ObservedObject var meter: Meter
     let open: () -> Void
     var body: some View {
         Panel(meter: meter, openMainWindow: open)
             .fixedSize(horizontal: false, vertical: true)
             .background(MenuAppearanceProbe(theme: meter.menuTheme))
+            .background(VisibilityProbe(visible: $model.value).allowsHitTesting(false))
+            .onChange(of: model.value) { meter.menuVisibilityChanged($0) }
+            .onDisappear {
+                model.value = false
+                meter.menuVisibilityChanged(false)
+            }
             .transformEnvironment(\.colorScheme) { scheme in
                 if meter.menuTheme == .dark { scheme = .dark }
                 if meter.menuTheme == .light { scheme = .light }

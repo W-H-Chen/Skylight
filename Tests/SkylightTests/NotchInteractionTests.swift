@@ -173,14 +173,14 @@ func testWelcomeGuide() {
     let layout = TabLayout([3, 1, 5, -2])
     let menu = WelcomeGuide(layout: layout, hasNotch: true)
     precondition(menu.steps == [.welcome, .notch, .conversation, .edge, .air, .orb, .island, .menuAir, .awake, .traffic, .quota, .dashboard, .tabs])
-    precondition(menu.steps.compactMap(\.menuTab) == TabLayout.defaults)
+    precondition(menu.steps.compactMap(\.menuTab) == [.air, .awake, .traffic, .quota])
     let tabs = TabLayout.defaults
-    for (from, to) in [(0,1), (1,2), (2,3), (3,2), (2,1), (1,0)] {
+    for (from, to) in [(2,1), (1,3), (3,0), (0,3), (3,1), (1,2)] {
         var last = Double(from)
         for frame in 0...180 {
             let t = Double(frame) / 60
             let motion = GuideMenuMotion(from: tabs[from], to: tabs[to], seconds: t)
-            precondition(abs(last - motion.position) < 0.04)
+            precondition(abs(last - motion.position) < 0.04 * Double(abs(to - from)))
             if t <= 0.45 { precondition(motion.position == Double(from) && motion.change == 0) }
             if t > GuideMenuMotion.duration {
                 precondition(motion.pointer == 0 && motion.press == 0 && motion.position == Double(to) && motion.change == 1)
@@ -250,6 +250,10 @@ func testWelcomeGuide() {
     let next = replay.finish(apply: true, current: concurrent, defaults: defaults)
     precondition(next.order == concurrent.order && next.visible == [.quota, .air, .awake])
     precondition(Set(defaults.persistentDomain(forName: suite)?.keys.map { $0 } ?? []) == [WelcomeGuide.key])
+    WelcomeGuide.scheduleTabHint(in: defaults)
+    precondition(WelcomeGuide.consumeTabHint(in: defaults))
+    WelcomeGuide.scheduleTabHint(in: defaults)
+    precondition(!WelcomeGuide.consumeTabHint(in: defaults))
     print("PASS: welcome guide skip, repeat, minimum selection, no-notch steps and concurrent tab ordering")
 }
 

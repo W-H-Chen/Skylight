@@ -42,7 +42,18 @@ private final class SimulatedKeyboardClient: NSObject {
     precondition(bridge.write(id: key, brightness: 0) && bridge.read()?.isDark == true)
     precondition(bridge.write(id: key, brightness: 0.37) && bridge.read()?.brightness == 0.37)
     let model = AwakeManager(defaults: defaults)
-    precondition(model.followKeyboardLight)
+    precondition(model.followKeyboardLight && model.editing.protectVideo)
+    for battery in [true, false] {
+        model.editingBattery = battery
+        precondition(model.editing.protectVideo)
+        var legacy = model.editing
+        legacy.videoProtection = nil
+        precondition(legacy.protectVideo)
+    }
+    model.editingBattery = model.battery
+    model.editing.protectVideo = false
+    precondition(!AwakeManager(defaults: defaults).editing.protectVideo)
+    model.editing.protectVideo = true
     model.followKeyboardLight = false
     precondition(!AwakeManager(defaults: defaults).followKeyboardLight)
     model.followKeyboardLight = true

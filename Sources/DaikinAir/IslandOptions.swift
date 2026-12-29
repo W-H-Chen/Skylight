@@ -25,6 +25,7 @@ struct IslandOptions: View {
                     .buttonStyle(.link).font(.caption)
             }
         }
+        Divider()
         VStack(alignment: .leading, spacing: 5) {
             SettingsSwitchRow(title: L10n.t("系统灵动岛 · 实时活动", "Dynamic Island · Live Activities"), isOn: $meter.islandEnabled)
                 .disabled(!LiveIsland.supported)

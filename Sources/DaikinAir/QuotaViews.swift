@@ -37,6 +37,9 @@ extension QuotaFailure {
     }
 
     func help(_ provider: QuotaProvider) -> String {
+        if self == .missingTool && provider == .codex {
+            return L10n.t("选择一种方式安装 Codex CLI，登录后刷新额度。", "Install Codex CLI using either method, sign in and refresh.")
+        }
         if self == .untrustedTool {
             return L10n.t("请从官方渠道重新安装工具，再点刷新。", "Reinstall from the official source, then refresh.")
         }
@@ -103,6 +106,7 @@ struct QuotaDashboard: View {
     @MainActor private final class Options: ObservableObject {
         @Published var visible = false
         @Published var configuring = false
+        @Published var editingPanels = false
         @Published var filter: AccountFilter?
         @Published var showAllTasks = false
     }
@@ -112,33 +116,27 @@ struct QuotaDashboard: View {
     var body: some View {
         let _ = l10n.language
         VStack(alignment: .leading, spacing: expanded ? 16 : 10) {
-            QuotaControls(monitor: monitor, style: style, compact: !expanded, configuring: $ui.configuring)
-            if ui.configuring || monitor.targets.isEmpty || monitor.managing != nil {
-                connections
+            QuotaControls(monitor: monitor, style: style, compact: !expanded, configuring: $ui.configuring,
+                          editingPanels: $ui.editingPanels)
+            if ui.editingPanels {
+                QuotaPanelEditor(monitor: monitor, style: style, visible: ui.visible)
             } else {
-                if !monitor.profileIssues.isEmpty || monitor.profiles.contains(where: { !$0.connected }) {
-                    Button { ui.configuring = true } label: {
-                        Label(L10n.t("有账号未完成设置，点此管理", "An account needs attention. Open Manage."),
-                              systemImage: "person.crop.circle.badge.exclamationmark")
-                    }
-                    .font(.caption).buttonStyle(.link)
-                }
-                let targets = monitor.matching(ui.filter)
-                if !monitor.filters.isEmpty {
-                    AccountFilterMenu(monitor: monitor, selection: $ui.filter)
-                }
-                let columns = expanded && targets.count > 1 ? [GridItem(.adaptive(minimum: 310), spacing: 14, alignment: .top)] : [GridItem(.flexible())]
-                LazyVGrid(columns: columns, alignment: .leading, spacing: expanded ? 14 : 10) {
-                    ForEach(targets) { target in
-                        ProviderQuotaCard(monitor: monitor, target: target, style: style, compact: !expanded)
+                ForEach(monitor.panels.order, id: \.self) { section in
+                    switch section {
+                    case .activity: activityPanel
+                    case .quota: queryPanel
                     }
                 }
             }
-            activityPanel
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(VisibilityProbe(visible: $ui.visible).allowsHitTesting(false))
-        .onChange(of: ui.visible) { monitor.setVisible(surface, $0) }
+        .onChange(of: ui.visible) { visible in
+            monitor.setVisible(surface, visible)
+            if !visible { ui.editingPanels = false }
+        }
+        .onChange(of: monitor.managing) { if $0 != nil { ui.editingPanels = false } }
+        .onChange(of: monitor.displayPreferences.showAll) { _ in ui.filter = nil }
         .onChange(of: monitor.filters) { filters in
             if let selected = ui.filter { ui.filter = filters.first(where: selected.matches) }
         }
@@ -148,11 +146,52 @@ struct QuotaDashboard: View {
         }
     }
 
+    private var queryPanel: some View {
+        VStack(alignment: .leading, spacing: expanded ? 12 : 9) {
+            HStack {
+                if !ui.configuring && !monitor.displayPreferences.showAll && monitor.availableProviders.count > 1 {
+                    QuotaProviderPicker(monitor: monitor)
+                }
+                Spacer()
+                if !monitor.targets.isEmpty { QuotaActions(monitor: monitor, configuring: $ui.configuring) }
+            }
+            if ui.configuring || monitor.targets.isEmpty || monitor.managing != nil {
+                connections
+            } else {
+                if !monitor.profileIssues.isEmpty || monitor.profiles.contains(where: { !$0.connected }) {
+                    Button { ui.configuring = true } label: {
+                        Label(L10n.t("有账号未完成设置，点此管理", "An account needs attention. Open Accounts."),
+                              systemImage: "person.crop.circle.badge.exclamationmark")
+                    }
+                    .font(.caption).buttonStyle(.link)
+                }
+                let all = monitor.displayPreferences.showAll
+                let provider = monitor.selectedProvider(notch: false)
+                let filtersAllowed = all || provider == .codex
+                let targets = monitor.matching(filtersAllowed ? ui.filter : nil).filter { all || $0.provider == provider }
+                if filtersAllowed && !monitor.filters.isEmpty {
+                    AccountFilterMenu(monitor: monitor, selection: $ui.filter)
+                }
+                let columns = expanded && targets.count > 1 ? [GridItem(.adaptive(minimum: 310), spacing: 14, alignment: .top)] : [GridItem(.flexible())]
+                LazyVGrid(columns: columns,
+                          alignment: .leading, spacing: expanded ? 14 : 10) {
+                    ForEach(targets) { target in
+                        ProviderQuotaCard(monitor: monitor, target: target, style: style, compact: !expanded)
+                    }
+                }
+            }
+        }
+    }
+
     private var connections: some View {
         VStack(alignment: .leading, spacing: 12) {
             CodexProfilesView(monitor: monitor, configuring: $ui.configuring)
             Divider()
             connectionRow(.antigravity, L10n.t("仅查看 agy 当前账号，换号后请刷新", "Uses the current agy login. Refresh after switching."))
+            if let error = monitor.states[.antigravity]?.error, error == .missingTool || error == .incompatible {
+                Text(error.title(.antigravity)).font(.callout.weight(.medium))
+                CLIInstallOptions(provider: .antigravity, upgrade: error == .incompatible)
+            }
         }
         .padding(15)
         .awakeCardSurface(cornerRadius: 16, style: style)
@@ -182,9 +221,9 @@ struct QuotaDashboard: View {
     private var activityPanel: some View {
         VStack(alignment: .leading, spacing: expanded ? 11 : 9) {
             HStack {
-                Label(L10n.t("本机 Codex 活动", "Local Codex activity"), systemImage: "waveform.path.ecg")
-                    .font(.headline)
+                Text(QuotaPanelLayout.Section.activity.title).font(.headline)
                 Spacer(minLength: 0)
+                CodexActivityBadge()
                 Toggle(L10n.t("读取任务状态", "Show task status"),
                        isOn: Binding(get: { monitor.activityEnabled }, set: { monitor.setActivityEnabled($0) }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
@@ -216,7 +255,7 @@ struct QuotaDashboard: View {
                 Text(monitor.showDetails
                      ? L10n.t("共享屏幕时也可能看到这些文字。仅在本机显示，不保存副本。",
                               "These details can appear in screen shares. Displayed locally without saving a copy.")
-                     : L10n.t("额度页和刘海均隐藏任务内容。", "Task text is hidden here and in the notch."))
+                     : L10n.t("额度页和灵动显示均隐藏任务内容。", "Task text is hidden here and in Dynamic Display."))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -237,11 +276,7 @@ func activityMessage(_ activity: ActivityRead?) -> String {
 struct ProviderMark: View {
     let provider: QuotaProvider
     var body: some View {
-        Image(systemName: provider.symbol)
-            .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(provider.tint).frame(width: 30, height: 30)
-            .background(provider.tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 9))
-            .accessibilityHidden(true)
+        QuotaLogo(provider: provider, size: 30)
     }
 }
 
@@ -343,8 +378,11 @@ struct ProviderQuotaCard: View {
             if let error = state.error, !state.running {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(error.title(provider)).font(.callout.weight(.semibold))
-                    Text(managed && error == .signIn ? L10n.t("点「管理」后在这个账号的菜单里重新登录。", "Open Manage and sign in again from the account menu.") : error.help(provider)).font(.caption).foregroundStyle(.secondary)
+                    Text(managed && error == .signIn ? L10n.t("点「账号」后在对应菜单里重新登录。", "Open Accounts and sign in again from the account menu.") : error.help(provider)).font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if error == .missingTool || error == .incompatible {
+                        CLIInstallOptions(provider: provider, upgrade: error == .incompatible)
+                    }
                     Link(L10n.t("查看接入说明 ↗", "Setup guide ↗"), destination: provider.guide).font(.caption)
                 }
             } else if let data = state.snapshot {

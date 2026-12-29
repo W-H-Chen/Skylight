@@ -55,20 +55,20 @@ final class WelcomeGuide: ObservableObject, Identifiable {
                 return L10n.t("在刘海的 AI 页点按任务，就能在 Codex 中打开对应的对话。这里可以试点一条示例任务。",
                               "Click a task on the AI page to open its conversation in Codex. Try a sample task here.")
             case .edge:
-                return L10n.t("在「外观 → 刘海」打开顶部把手。用外接显示器或无刘海屏幕时，把指针移到屏幕顶边正中，贴边停留约半秒。",
-                              "Enable the top handle in Appearance → Notch. On a display without a notch, rest the pointer against the top center edge for half a second.")
+                return L10n.t("在「活动 → 灵动显示」打开顶部把手。用外接显示器或无刘海屏幕时，把指针移到屏幕顶边正中，贴边停留约半秒。",
+                              "Enable the top handle in Activity → Dynamic Display. On a display without a notch, rest the pointer against the top center edge for half a second.")
             case .dashboard:
                 return L10n.t("点菜单栏小窗右上角的四格按钮，打开独立窗口。拖动窗口边缘调整大小，点空气指标查看历史趋势。",
                               "Click the grid button in the menu panel to open a separate window. Resize it or click an air reading to explore its history.")
             case .air:
-                return L10n.t("在「设置 → 连接」通过局域网或云端接入大金传感器。读数超出设定范围时，对应的数字会泛起淡黄色的光。",
-                              "Connect your Daikin sensor over LAN or cloud in Settings → Connection. A soft yellow glow marks readings outside your range.")
+                return L10n.t("在「设置 → 活动 → 连接」通过局域网或云端接入大金传感器。读数超出设定范围时，对应的数字会泛起淡黄色的光。",
+                              "Connect your Daikin sensor over LAN or cloud in Settings → Activity → Connection. A soft yellow glow marks readings outside your range.")
             case .orb:
-                return L10n.t("在「外观 → 刘海」开启悬浮球。长按拖动，点按展开，右键可暂时隐藏。点「AI」或「空气」，也能双指横滑切页。",
-                              "In Appearance → Notch, enable the orb. Hold to drag, click to open or right-click to hide. Click AI or Air, or swipe sideways to switch pages.")
+                return L10n.t("在「活动 → 灵动显示」开启悬浮球。长按拖动，点按展开，右键可暂时隐藏。点「AI」或「空气」，也能双指横滑切页。",
+                              "In Activity → Dynamic Display, enable the orb. Hold to drag, click to open or right-click to hide. Click AI or Air, or swipe sideways to switch pages.")
             case .island:
-                return L10n.t("在「外观 → 刘海」开启实时活动。macOS 27.3 起，系统可在灵动岛或菜单栏显示任务数、额度和提醒，隐藏对话内容。",
-                              "On macOS 27.3 or later, enable Live Activities in Appearance → Notch. See counts, quota and alerts in the Dynamic Island or menu bar. Chats stay private.")
+                return L10n.t("在「活动 → 灵动显示」开启实时活动。macOS 27.3 起，系统可在灵动岛或菜单栏显示任务数、额度和提醒，隐藏对话内容。",
+                              "On macOS 27.3 or later, enable Live Activities in Activity → Dynamic Display. See counts, quota and alerts in the Dynamic Island or menu bar. Chats stay private.")
             case .quota:
                 return L10n.t("可添加多个 Codex 账号，分别设置刷新频率。也可以查看当前 Antigravity 账号的额度。",
                               "Add multiple Codex accounts and set a refresh interval for each. You can also check quota for the current Antigravity account.")
@@ -89,6 +89,17 @@ final class WelcomeGuide: ObservableObject, Identifiable {
     }
 
     static let key = "welcomeGuideCompleted.v1"
+    private static let hintKey = "welcomeGuide.tabHintPending"
+    static func scheduleTabHint(in defaults: UserDefaults) {
+        if defaults.object(forKey: hintKey) == nil { defaults.set(true, forKey: hintKey) }
+    }
+
+    static func consumeTabHint(in defaults: UserDefaults) -> Bool {
+        guard defaults.bool(forKey: hintKey) else { return false }
+        defaults.set(false, forKey: hintKey)
+        return true
+    }
+
     static func shouldOffer(in defaults: UserDefaults) -> Bool {
         if defaults.bool(forKey: key) { return false }
         // Don't put a tour between an existing installation and its controls.
@@ -231,7 +242,7 @@ struct WelcomeGuideView: View {
         GeometryReader { proxy in
             let short = proxy.size.height < 435
             let top: CGFloat = short ? 36 : 54
-            let bottom: CGFloat = short ? 129 : 181
+            let bottom: CGFloat = (short ? 129 : 181) + (guide.index == 0 ? 22 : 0)
             let height = max(110, proxy.size.height - top - bottom)
             ZStack(alignment: .top) {
                 GuideBackdrop()
@@ -348,16 +359,24 @@ struct WelcomeGuideView: View {
                 }
                 .accessibilityLabel(playback.finished ? L10n.t("重播", "Replay") : playback.paused ? L10n.t("播放演示", "Play demo") : L10n.t("暂停演示", "Pause demo"))
             }
-            Spacer()
             if guide.index > 0 && !guide.isLast {
-                Text(L10n.t("演示", "Demo")).foregroundStyle(.white.opacity(0.72)).font(.caption)
+                Text(L10n.t("演示", "Demo")).foregroundStyle(.white.opacity(0.78)).font(.caption)
             }
-            Button { finish(false) } label: {
-                Text(L10n.t("跳过", "Skip")).padding(.horizontal, 14).frame(height: 29)
-                    .background(.white.opacity(0.12), in: Capsule())
-            }
-            .keyboardShortcut(.cancelAction)
+            Spacer()
+            if guide.index > 0 { skipButton(height: 30) }
         }.font(.system(size: 13, weight: .semibold)).buttonStyle(.plain)
+    }
+
+    private func skipButton(height: CGFloat) -> some View {
+        Button { finish(false) } label: {
+            Text(L10n.t("跳过引导", "Skip tour"))
+                .font(.system(size: height > 30 ? 15 : 13, weight: .semibold))
+                .lineLimit(1).minimumScaleFactor(0.85)
+                .padding(.horizontal, 15).frame(minWidth: guide.index == 0 ? 110 : 0, minHeight: height)
+                .background(.white.opacity(0.16), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.32)))
+                .contentShape(Capsule())
+        }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
     }
 
     private func footer(short: Bool) -> some View {
@@ -379,16 +398,23 @@ struct WelcomeGuideView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(guide.index + 1) / \(guide.steps.count)")
             .padding(.bottom, short ? 3 : 7)
-            Button {
-                if guide.isLast { finish(true) } else { move(1) }
-            } label: {
-                Text(guide.isLast ? L10n.t("完成", "Done")
-                     : guide.index == 0 ? L10n.t("开始探索", "Take a tour") : L10n.t("继续", "Continue"))
-                    .font(.system(size: short ? 13 : 15, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.05, green: 0.08, blue: 0.16))
-                    .frame(width: 206, height: short ? 30 : 40)
-                    .background(.white, in: Capsule())
-            }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
+            HStack(spacing: 12) {
+                if guide.index == 0 { skipButton(height: short ? 30 : 40) }
+                Button {
+                    if guide.isLast { finish(true) } else { move(1) }
+                } label: {
+                    Text(guide.isLast ? L10n.t("完成", "Done")
+                         : guide.index == 0 ? L10n.t("开始体验", "Take a tour") : L10n.t("继续", "Continue"))
+                        .font(.system(size: short ? 13 : 15, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.05, green: 0.08, blue: 0.16))
+                        .frame(maxWidth: 206).frame(height: short ? 30 : 40)
+                        .background(.white, in: Capsule()).contentShape(Capsule())
+                }.buttonStyle(.plain).keyboardShortcut(.defaultAction)
+            }
+            if guide.index == 0 {
+                Text(GuideWindow.replayHint).font(.caption).foregroundStyle(.white.opacity(0.78))
+                    .multilineTextAlignment(.center).minimumScaleFactor(0.85)
+            }
         }.padding(.bottom, short ? 8 : 19)
     }
 }
@@ -439,6 +465,44 @@ final class GuideWindow: NSObject, NSWindowDelegate {
             return super.performKeyEquivalent(with: event)
         }
     }
+    static var replayHint: String {
+        L10n.t("可随时在「设置 → 关于」中重新查看引导", "Replay the tour anytime in Settings → About.")
+    }
+
+    private var hint: NSPanel?
+    private var hideHint: Task<Void, Never>?
+
+    private func dismissHint() {
+        hideHint?.cancel()
+        hideHint = nil
+        hint?.orderOut(nil)
+        hint = nil
+    }
+
+    private func showHint(on screen: NSScreen) {
+        dismissHint()
+        let bounds = screen.visibleFrame
+        let size = CGSize(width: min(410, bounds.width), height: 52)
+        let frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.minY + 44, width: size.width, height: size.height)
+        let banner = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        banner.isOpaque = false
+        banner.hidesOnDeactivate = false
+        banner.backgroundColor = .clear
+        banner.ignoresMouseEvents = true
+        banner.level = .floating
+        banner.contentView = NSHostingView(rootView:
+            Label(Self.replayHint, systemImage: "arrow.counterclockwise")
+                .font(.callout).padding(.horizontal, 18).padding(.vertical, 11)
+                .background(.regularMaterial, in: Capsule()).frame(width: size.width, height: size.height))
+        hint = banner
+        banner.orderFrontRegardless()
+        hideHint = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 3_000_000_000) } catch { return }
+            self?.dismissHint()
+        }
+    }
+
     private var panel: NSPanel?
     private var completion: ((Bool) -> Void)?
 
@@ -450,6 +514,7 @@ final class GuideWindow: NSObject, NSWindowDelegate {
     }
 
     func present(meter: Meter) {
+        dismissHint()
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         if let panel {
             NSApp.activate(ignoringOtherApps: true)
@@ -489,9 +554,10 @@ final class GuideWindow: NSObject, NSWindowDelegate {
     }
 
     private func finish(_ apply: Bool) {
-        let action = completion
+        guard let action = completion else { return }
         completion = nil
-        action?(apply)
+        action(apply)
+        if !apply, let screen = panel?.screen { showHint(on: screen) }
     }
 
     func windowWillClose(_ notification: Notification) {

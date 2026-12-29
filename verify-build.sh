@@ -61,6 +61,12 @@ for item in Resources/Guide/{zh,en}-{air,quota,awake,traffic,window,trend,trend-
   cmp "$item" "$app/Contents/$item"
 done
 echo "All guide resources verified"
+for item in Resources/CLI/*.command; do
+  cmp "$item" "$app/Contents/$item"
+  [[ -x "$app/Contents/$item" ]]
+  /bin/bash -n "$app/Contents/$item"
+done
+echo "All CLI installation commands verified"
 shasum -a 256 "$archive"
 # Capture all output before matching. With pipefail, grep -q can close the
 # pipe while codesign is still writing and misclassify an ad-hoc build.

@@ -274,6 +274,7 @@ final class FloatingOrb: NSObject {
             .receive(on: RunLoop.main).sink { [weak self] _ in self?.syncMotion() }.store(in: &tokens)
         meter.$notchShowQuota.combineLatest(meter.quota.$activity.map { $0?.tasks.count }.removeDuplicates(),
                                              meter.quota.$enabled, meter.quota.$profiles)
+            .combineLatest(meter.quota.$displayPreferences)
             .receive(on: RunLoop.main).sink { [weak self] _ in self?.update() }.store(in: &tokens)
     }
 
@@ -378,15 +379,15 @@ final class FloatingOrb: NSObject {
 
     @objc private func openSettings() {
         guard let meter else { return }
-        meter.settingsCategory = .appearance
-        meter.appearanceSection = .notch
+        meter.settingsCategory = .activity
+        meter.activitySection = .display
         meter.setActiveTab(.settings, animated: false)
         openWindow?()
     }
 
     private func layout(_ page: NotchPage, on screen: NSScreen, meter: Meter) -> NotchGeometry {
         NotchGeometry(screen: screen.visibleFrame, cutout: 0...64, height: 38, style: .black, page: page,
-                      taskCount: meter.quota.activity?.tasks.count ?? 0, hasQuota: !meter.quota.targets.isEmpty)
+                      taskCount: meter.quota.activity?.tasks.count ?? 0, hasQuota: !meter.quota.targets.isEmpty, quotaRows: meter.quota.notchRows)
     }
 
     private func toggle() {

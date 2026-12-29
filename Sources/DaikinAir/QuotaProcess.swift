@@ -180,7 +180,7 @@ final class CodexChannel: @unchecked Sendable {
     }
 
     func initialize(timeout: TimeInterval = 8, cancelled: () -> Bool) throws {
-        _ = try request(#""method":"initialize","params":{"clientInfo":{"name":"skylight","title":"Skylight","version":"4.0"}}"#,
+        _ = try request(#""method":"initialize","params":{"clientInfo":{"name":"skylight","title":"Skylight","version":"4.1.1"}}"#,
                         timeout: timeout, cancelled: cancelled)
         try child.send(#"{"method":"initialized"}"#)
     }

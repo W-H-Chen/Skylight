@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct TabLayout: Equatable {
-    static let defaults: [AppTab] = [.air, .awake, .traffic, .quota]
+    static let defaults: [AppTab] = [.quota, .awake, .air, .traffic]
     private(set) var order: [AppTab] = []
     private(set) var hidden: Set<AppTab> = []
     var visible: [AppTab] { order.filter { !hidden.contains($0) } }
@@ -18,7 +18,8 @@ struct TabLayout: Equatable {
         // Repair an invalid legacy layout before adding Quota. An upgrade should
         // never unexpectedly leave Quota as the only visible dashboard.
         if !order.contains(.quota), hidden.isSuperset(of: [.air, .awake, .traffic]) { hidden.remove(.air) }
-        for tab in Self.defaults where !order.contains(tab) { order.append(tab) }
+        let missing: [AppTab] = order.isEmpty ? Self.defaults : [.air, .awake, .traffic, .quota]
+        for tab in missing where !order.contains(tab) { order.append(tab) }
         if visible.isEmpty { hidden.remove(.air) }
     }
 
@@ -35,61 +36,72 @@ struct TabLayout: Equatable {
     }
 }
 
-struct TabArrangement: View {
-    @Binding var layout: TabLayout
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @MainActor private final class Drag: ObservableObject {
-        @Published var tab: AppTab?
-        @Published var delta: CGFloat = 0
-    }
-    @StateObject private var drag = Drag()
-    @GestureState private var isDragging = false
-    private let pitch: CGFloat = 36
-    private func handle(_ tab: AppTab) -> some View {
-        Image(systemName: "equal")
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(drag.tab == tab ? Color.accentColor : Color.secondary)
-            .frame(width: 42, height: 32).contentShape(Rectangle())
-            .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                .updating($isDragging) { _, state, _ in state = true }
-                .onChanged { event in
-                    guard let from = layout.order.firstIndex(of: tab) else { return }
-                    drag.tab = tab
-                    drag.delta = min(CGFloat(layout.order.count - 1 - from) * pitch,
-                                     max(-CGFloat(from) * pitch, event.translation.height))
-                }
-                .onEnded { _ in
-                    let step = Int((drag.delta / pitch).rounded())
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                        layout.move(tab, by: step)
-                        drag.tab = nil
-                        drag.delta = 0
-                    }
-                })
-            .onChange(of: isDragging) { active in
-                if !active && drag.tab != nil {
-                    drag.tab = nil
-                    drag.delta = 0
-                }
-            }
-            .onDisappear {
-                drag.tab = nil
-                drag.delta = 0
-            }
-            .help(L10n.t("上下拖动排序", "Drag to reorder"))
-            .accessibilityLabel(tab.title)
-            .accessibilityAdjustableAction { direction in layout.move(tab, by: direction == .increment ? -1 : 1) }
+@MainActor
+final class ReorderDrag<Item: Hashable>: ObservableObject {
+    @Published var item: Item?
+    @Published var delta: CGFloat = 0
+
+    func reset() {
+        item = nil
+        delta = 0
     }
 
-    private func offset(_ tab: AppTab) -> CGFloat {
-        guard let current = drag.tab, let start = layout.order.firstIndex(of: current),
-              let index = layout.order.firstIndex(of: tab) else { return 0 }
-        if current == tab { return drag.delta }
-        let end = start + Int((drag.delta / pitch).rounded())
+    func offset(_ row: Item, in items: [Item], pitch: CGFloat) -> CGFloat {
+        guard let item, let start = items.firstIndex(of: item), let index = items.firstIndex(of: row) else { return 0 }
+        if item == row { return delta }
+        let end = start + Int((delta / pitch).rounded())
         if index > start && index <= end { return -pitch }
         if index < start && index >= end { return pitch }
         return 0
     }
+}
+
+struct ReorderHandle<Item: Hashable>: View {
+    @ObservedObject var drag: ReorderDrag<Item>
+    let item: Item
+    let items: [Item]
+    let pitch: CGFloat
+    let label: String
+    let move: (Int) -> Void
+    @GestureState private var isDragging = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        Image(systemName: "equal")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(drag.item == item ? Color.accentColor : Color.secondary)
+            .frame(width: 42, height: 32).contentShape(Rectangle())
+            .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .updating($isDragging) { _, state, _ in state = true }
+                .onChanged { event in
+                    guard let from = items.firstIndex(of: item) else { return }
+                    drag.item = item
+                    drag.delta = min(CGFloat(items.count - 1 - from) * pitch,
+                                     max(-CGFloat(from) * pitch, event.translation.height))
+                }
+                .onEnded { _ in
+                    guard drag.item == item else { return }
+                    let step = Int((drag.delta / pitch).rounded())
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        if step != 0 { move(step) }
+                        drag.reset()
+                    }
+                })
+            .onChange(of: isDragging) { active in
+                if !active && drag.item == item { drag.reset() }
+            }
+            .onDisappear { if drag.item == item { drag.reset() } }
+            .help(L10n.t("上下拖动排序", "Drag to reorder"))
+            .accessibilityLabel(label)
+            .accessibilityAdjustableAction { direction in move(direction == .increment ? -1 : 1) }
+    }
+}
+
+struct TabArrangement: View {
+    @Binding var layout: TabLayout
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var drag = ReorderDrag<AppTab>()
+    private let pitch: CGFloat = 36
+    private func offset(_ tab: AppTab) -> CGFloat { drag.offset(tab, in: layout.order, pitch: pitch) }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -108,7 +120,9 @@ struct TabArrangement: View {
                             .frame(width: 20).foregroundStyle(shown ? Color.accentColor : .secondary)
                         Text(tab.title).foregroundStyle(shown ? Color.primary : .secondary)
                         Spacer()
-                        handle(tab)
+                        ReorderHandle(drag: drag, item: tab, items: layout.order, pitch: pitch, label: tab.title) {
+                            layout.move(tab, by: $0)
+                        }
                         Divider().frame(height: 14).padding(.horizontal, 4)
                         Toggle(tab.title, isOn: Binding(get: { !layout.hidden.contains(tab) },
                             set: { if $0 == layout.hidden.contains(tab) { layout.toggle(tab) } }))
@@ -116,14 +130,14 @@ struct TabArrangement: View {
                     }
                     .frame(height: pitch)
                     .background {
-                        if drag.tab == tab {
+                        if drag.item == tab {
                             RoundedRectangle(cornerRadius: 9).fill(.regularMaterial)
                                 .shadow(color: .black.opacity(0.13), radius: 5, y: 2)
                         }
                     }
                     .offset(y: offset(tab))
-                    .animation(reduceMotion || drag.tab == tab ? nil : .easeOut(duration: 0.15), value: offset(tab))
-                    .zIndex(drag.tab == tab ? 1 : 0)
+                    .animation(reduceMotion || drag.item == tab ? nil : .easeOut(duration: 0.15), value: offset(tab))
+                    .zIndex(drag.item == tab ? 1 : 0)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 3)

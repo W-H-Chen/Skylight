@@ -16,11 +16,13 @@ private final class MockCollector: TrafficCollectorEngine {
 struct RegressionTests {
     @MainActor static func main() async {
         let tests = RegressionTests()
+        try! testBackups()
         testLid()
         await testDisplays()
         await testAwakeStatus()
-        checkEqual(ChangelogRelease.all.prefix(2).map(\.version), ["v4.0", "v3.8"])
-        checkEqual(ChangelogRelease.all.contains { $0.version.hasPrefix("v3.8.") || $0.localBuild }, false)
+        checkEqual(ChangelogRelease.all.filter { !$0.localBuild }.prefix(2).map(\.version), ["v4.0", "v3.8"])
+        checkEqual(ChangelogRelease.all.contains { $0.version.hasPrefix("v3.8.") }, false)
+        checkEqual(ChangelogRelease.all.filter(\.localBuild).map(\.version), ["v4.1.1"])
         let log = Dictionary(uniqueKeysWithValues: ChangelogRelease.all.map { ($0.version, $0.releaseURL) })
         for version in ["v4.0", "v3.8", "v3.5", "v3.4.4"] {
             checkEqual(log[version]?.path, "/W-H-Chen/Skylight/releases/tag/\(version)")
@@ -238,7 +240,7 @@ struct RegressionTests {
 
     func testTabLayout() {
         let expected: [AppTab] = [.air, .awake, .traffic, .quota]
-        checkEqual(TabLayout().visible, expected)
+        checkEqual(TabLayout().visible, [.quota, .awake, .air, .traffic])
         checkEqual(TabLayout([Int.min, Int.max, 0, 4, -4, 1, 1, 2]).visible, expected)
         checkEqual(TabLayout([-1, -2, -3, -5]).visible, [.air])
         checkEqual(TabLayout([-1, -2, -3]).visible, [.air, .quota])

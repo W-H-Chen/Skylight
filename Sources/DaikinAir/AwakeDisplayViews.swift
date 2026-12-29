@@ -138,6 +138,7 @@ struct SleepDiagnosticsView: View {
     @ViewBuilder private var otherRequests: some View {
         HStack {
             Text(L10n.t("其他应用", "Other Apps")).fontWeight(.semibold)
+            AwakeInfo(message: L10n.t("这些应用正在请求 macOS 保持屏幕点亮或阻止 Mac 空闲休眠。即使关闭 Skylight 常醒，这些请求也可能继续生效。", "These apps are asking macOS to keep the screen on or prevent idle sleep. Their requests can remain active even when Skylight Awake is off."))
             if !diagnostics.apps.isEmpty {
                 Text("\(diagnostics.apps.count)").monospacedDigit().foregroundStyle(.secondary)
             }
@@ -286,7 +287,18 @@ struct HotspotControls: View {
     }
 }
 
-private struct KeyboardControls: View {
+struct KeyboardRecoveryNotice: View {
+    @ObservedObject var light: KeyboardBacklight
+    var body: some View {
+        if light.state == .restoreFailed {
+            Label(L10n.t("键盘背光未恢复，请展开高级设置重试。", "Keyboard lighting was not restored. Open Advanced Settings to retry."), systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).padding(.bottom, 10)
+        }
+    }
+}
+
+struct KeyboardControls: View {
     @ObservedObject var awake: AwakeManager
     @ObservedObject var light: KeyboardBacklight
 
@@ -304,7 +316,7 @@ private struct KeyboardControls: View {
 
     var body: some View {
         AwakeToggleItem(title: L10n.t("键盘背光跟随内建屏", "Sync Keyboard Backlight"),
-                        subtitle: message, isOn: $awake.followKeyboardLight)
+                        subtitle: message, inline: light.state != .normal, isOn: $awake.followKeyboardLight)
         if awake.followKeyboardLight && light.state == .normal, let result = light.lastCheck {
             Text((result.confirmed ? L10n.t("上次已确认背光熄灭", "Last checked off")
                                   : L10n.t("上次未能确认背光熄灭", "Last check unconfirmed")) + " · " + result.date.shortClock)
@@ -317,18 +329,32 @@ private struct KeyboardControls: View {
     }
 }
 
+struct ExternalStatus: View {
+    @ObservedObject var display: ExternalDisplayController
+    let reveal: () -> Void
+    var body: some View {
+        if display.phase != .off || !display.message.isEmpty {
+            Button(action: reveal) {
+                Label(display.message.isEmpty ? L10n.t("查看仅外屏状态", "Check external display status") : display.message,
+                      systemImage: "display").font(.caption).fixedSize(horizontal: false, vertical: true)
+            }.buttonStyle(.link).padding(.horizontal, 12).padding(.bottom, 10)
+        }
+    }
+}
+
 struct ExternalControls: View {
     @ObservedObject var awake: AwakeManager
     @ObservedObject var display: ExternalDisplayController
     let expanded: Bool
     let style: PopoverBackgroundStyle
 
+    var embedded = false
     private var subtitle: String {
         switch display.phase {
         case .off:
             if !display.supported() { return L10n.t("此系统不支持停用内建屏。", "Display switching is unavailable on this system.") }
-            if display.candidate == nil { return L10n.t("请开盖并连接已唤醒的扩展屏，关闭镜像。", "Open the lid and connect an awake, non-mirrored display.") }
-            return L10n.t("开盖使用外屏，停用内建屏。独立于常醒，仅本次有效。", "Turn off the built-in display with the lid open. Independent of Awake, for this session only.")
+            return L10n.t("保持 MacBook 开盖，停用内建屏，只用外接屏，显示效果与合盖使用外屏相同。请先唤醒外接屏，选择扩展显示并关闭镜像。此设置仅本次有效。",
+                          "Keep the MacBook open and turn off its built-in display to work on the external screen just as you would with the lid closed. Wake the display and use extended mode with mirroring off. Applies to this session only.")
         case .preview: return L10n.t("请在外屏上继续。", "Continue on the external display.")
         case .switching: return L10n.t("正在切换显示器…", "Switching displays…")
         case .confirming: return L10n.t("请在外屏上确认，否则会尝试恢复内建屏。", "Confirm on the external display or the switch will revert.")
@@ -354,16 +380,24 @@ struct ExternalControls: View {
     }
 
     var body: some View {
+        if embedded { controls }
+        else {
+            controls.padding(expanded ? 15 : 12)
+                .awakeCardSurface(cornerRadius: expanded ? 16 : 13, highlighted: display.phase == .active, style: style)
+        }
+    }
+
+    private var controls: some View {
         VStack(alignment: .leading, spacing: 9) {
             AwakeToggleItem(title: L10n.t("仅使用外接显示器", "External Displays Only"),
-                            subtitle: subtitle,
+                            subtitle: subtitle, inline: display.phase != .off,
                             isOn: Binding(get: { display.phase != .off },
                                           set: { if $0 { display.begin() } else { display.stop() } }),
                             disabled: (display.phase == .off && display.candidate == nil) || display.phase == .restoring)
             if display.phase == .active {
                 Divider().opacity(0.42)
                 AwakeToggleItem(title: L10n.t("外屏不熄屏、不锁屏", "Keep On & Unlocked"),
-                                subtitle: keepDescription,
+                                subtitle: keepDescription, inline: true,
                                 isOn: Binding(get: { display.keepOn || awake.profileKeepsDisplayOn },
                                               set: { display.setKeepOn($0) }),
                                 disabled: awake.idleLockActive || awake.profileKeepsDisplayOn)
@@ -375,10 +409,6 @@ struct ExternalControls: View {
                 Text(display.message).font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Divider().opacity(0.42)
-            KeyboardControls(awake: awake, light: awake.keyboard)
         }
-        .padding(expanded ? 15 : 12)
-        .awakeCardSurface(cornerRadius: expanded ? 16 : 13, highlighted: display.phase == .active, style: style)
     }
 }

@@ -127,8 +127,8 @@ private struct MenuQuotaInterval: View {
         }
         if editor.custom { QuotaIntervalField(monitor: monitor, target: target, editor: editor) }
         if monitor.options.effectiveMinutes(for: target) == 0 {
-            Text(L10n.t("打开「额度」或刘海 AI 页时刷新。需要后台更新可选「自适应」。",
-                        "Open Quota or the AI notch to refresh. Choose Adaptive for background updates."))
+            Text(L10n.t("打开「额度」或灵动显示的 AI 页时刷新。需要后台更新可选「自适应」。",
+                        "Open Quota or the Dynamic Display AI page to refresh. Choose Adaptive for background updates."))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }

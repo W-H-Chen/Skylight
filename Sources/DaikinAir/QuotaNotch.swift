@@ -77,6 +77,7 @@ struct NotchQuotaView: View {
 
     @MainActor private final class Selection: ObservableObject {
         @Published var chosen: SliceID?
+        @Published var byAccount: [QuotaTarget: SliceID] = [:]
     }
 
     @StateObject private var selection = Selection()
@@ -96,7 +97,7 @@ struct NotchQuotaView: View {
     private var slices: [Slice] {
         let all = monitor.targets.map { target -> [Slice] in
             let state = monitor.states[target] ?? ProviderState()
-            guard let data = state.snapshot, !data.groups.isEmpty else {
+            guard let data = state.snapshot, data.groups.contains(where: { !$0.windows.isEmpty }) else {
                 return [Slice(id: SliceID(target: target, group: 0, offset: 0), state: state, windows: [])]
             }
             return data.groups.enumerated().flatMap { number, group in
@@ -112,13 +113,17 @@ struct NotchQuotaView: View {
 
     var body: some View {
         let tasks = monitor.dashboardActivity?.tasks ?? []
-        let options = slices
+        let all = monitor.displayPreferences.dynamicAll
+        let provider = monitor.selectedProvider(notch: true)
+        let options = slices.filter { all || $0.provider == provider }
         VStack(spacing: 0) {
             NotchTaskShoulders(geometry: geometry, count: monitor.activity?.tasks.count ?? 0, aiFirst: aiFirst,
                                idle: monitor.activityEnabled && monitor.activity == .ready([]),
                                selectAir: { presentation.switchPage?(.air) })
             VStack(alignment: .leading, spacing: NotchGeometry.sectionSpacing(hasQuota: !options.isEmpty)) {
-                if !options.isEmpty {
+                if all && !options.isEmpty {
+                    accounts(options)
+                } else if !options.isEmpty {
                     let index = options.firstIndex { $0.id == selection.chosen } ?? 0
                     quota(options[index], position: index, options: options)
                 } else {
@@ -168,6 +173,7 @@ struct NotchQuotaView: View {
         .shadow(color: Color.black.opacity(0.4), radius: 1, y: 1)
         .onChange(of: monitor.targets) { targets in
             if let chosen = selection.chosen, !targets.contains(chosen.target) { selection.chosen = nil }
+            selection.byAccount = selection.byAccount.filter { targets.contains($0.key) }
         }
     }
 
@@ -189,11 +195,51 @@ struct NotchQuotaView: View {
         }
     }
 
+    @ViewBuilder private func accounts(_ options: [Slice]) -> some View {
+        let targets = monitor.targets
+        let byAccount = Dictionary(grouping: options, by: { $0.id.target })
+        let columns = monitor.displayPreferences.dynamicColumns(for: targets.count)
+        let grid = LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 14), count: columns), spacing: 9) {
+            ForEach(targets) { target in
+                if let limits = byAccount[target], !limits.isEmpty {
+                    let index = limits.firstIndex { $0.id == selection.byAccount[target] } ?? 0
+                    let current = limits[index]
+                    if columns == 2 {
+                        Button {
+                            if limits.count > 1 { selection.byAccount[target] = limits[(index + 1) % limits.count].id }
+                            else if canOpenQuota { presentation.openQuota?() }
+                        } label: {
+                            QuotaSummary(provider: current.provider,
+                                         name: monitor.alias(target) ?? current.provider.title,
+                                         state: current.state, windows: current.windows,
+                                         detail: limits.count > 1 ? current.group ?? "\(index + 1)/\(limits.count)" : nil)
+                                .frame(height: NotchGeometry.quotaHeight).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        .help(limits.count > 1 ? L10n.t("切换模型组", "Next model group") : current.provider.title)
+                    } else {
+                        quota(current, position: index, options: limits)
+                    }
+                }
+            }
+        }
+        if monitor.notchRows > NotchGeometry.maxQuotaRows {
+            ScrollView(.vertical) { grid }.frame(height: NotchGeometry.quotaAreaHeight(rows: monitor.notchRows))
+        } else {
+            grid.frame(height: NotchGeometry.quotaAreaHeight(rows: monitor.notchRows))
+        }
+    }
+
     private func quota(_ slice: Slice, position: Int, options: [Slice]) -> some View {
-        NotchQuotaHeader(provider: slice.provider, state: slice.state, alias: monitor.alias(slice.id.target),
+        let all = monitor.displayPreferences.dynamicAll
+        let picker = !all && monitor.availableProviders.count > 1
+        return NotchQuotaHeader(provider: slice.provider, state: slice.state, alias: monitor.alias(slice.id.target),
                          group: slice.group, windows: slice.windows, now: Date(), position: position,
-                         total: options.count, next: { selection.chosen = options[(position + 1) % options.count].id },
-                         openQuota: canOpenQuota ? { presentation.openQuota?() } : nil)
+                         total: options.count, next: {
+                             let next = options[(position + 1) % options.count].id
+                             if all { selection.byAccount[slice.id.target] = next } else { selection.chosen = next }
+                         },
+                         openQuota: canOpenQuota ? { presentation.openQuota?() } : nil,
+                         selector: picker ? QuotaProviderPicker(monitor: monitor, notch: true) : nil)
     }
 }
 
@@ -265,6 +311,7 @@ struct NotchQuotaHeader: View {
     let total: Int
     let next: () -> Void
     let openQuota: (() -> Void)?
+    var selector: QuotaProviderPicker? = nil
 
     @ViewBuilder private var openButton: some View {
         if let openQuota {
@@ -282,13 +329,16 @@ struct NotchQuotaHeader: View {
     var body: some View {
         let snapshot = state.snapshot
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                if let selector { selector }
                 Button {
                     next()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: provider.symbol).foregroundStyle(provider.tint)
-                        Text(provider.title).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                        if selector == nil { QuotaLogo(provider: provider, size: 18) }
+                        if selector == nil || alias == nil {
+                            Text(provider.title).fontWeight(.semibold).lineLimit(1).layoutPriority(1)
+                        }
                         if let alias {
                             Text(verbatim: alias).font(.callout.weight(.semibold)).lineLimit(1)
                                 .truncationMode(.middle).layoutPriority(0.8)

@@ -77,7 +77,7 @@ struct QuotaPreview {
         let titles = menu.items.map(\.title).joined(separator: "\n")
         try titles.write(to: root.appendingPathComponent("\(lang)-orb-menu.txt"), atomically: true, encoding: .utf8)
         menu.performActionForItem(at: 4)
-        precondition(opens == 1 && settings.appearanceSection == .notch && settings.settingsCategory == .appearance)
+        precondition(opens == 1 && settings.activitySection == .display && settings.settingsCategory == .activity)
         menu.performActionForItem(at: 0)
         precondition(opens == 2 && !settings.editing)
         let enabled = settings.orbEnabled, hidden = settings.orbHiddenOn
@@ -208,7 +208,7 @@ struct QuotaPreview {
         _ = NSApp.setActivationPolicy(.prohibited)
         NSApp.finishLaunching()
         let lang = L10n.current.rawValue
-        let root = URL(fileURLWithPath: "build/validation40", isDirectory: true)
+        let root = URL(fileURLWithPath: "build/validation411", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         if CommandLine.arguments.contains("--tour-motion") { return try recordGuide(root: root, lang: lang) }
         let suite = "Skylight.QuotaPreview." + UUID().uuidString
@@ -244,6 +244,9 @@ struct QuotaPreview {
         ], updatedAt: now)
         let readings: [QuotaProvider: ProviderState] = [.codex: ProviderState(snapshot: codex), .antigravity: ProviderState(snapshot: google)]
         func render<V: View>(_ view: V, _ name: String, dark: Bool = false, fitting: Bool = false) throws {
+            let appearance = NSApp.appearance
+            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            defer { NSApp.appearance = appearance }
             let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light))
             host.wantsLayer = true
             var size = host.fittingSize
@@ -384,7 +387,9 @@ struct QuotaPreview {
             window.display()
             RunLoop.current.run(until: Date().addingTimeInterval(0.06))
             guard let control = segmented(in: host) else { fatalError("Mode control missing") }
-            precondition(control.segmentCount == 4 && control.selectedSegment == 0)
+            let airIndex = air.tabLayout.visible.firstIndex(of: .air)!
+            let quotaIndex = air.tabLayout.visible.firstIndex(of: .quota)!
+            precondition(control.segmentCount == 4 && control.selectedSegment == airIndex)
             precondition(control.frame.width >= control.intrinsicContentSize.width)
             func move(from: Int, to: Int) {
                 let w = control.bounds.width / CGFloat(control.segmentCount)
@@ -408,19 +413,126 @@ struct QuotaPreview {
                 precondition(control.selectedSegment == to && air.activeTab == air.tabLayout.visible[to])
                 precondition(segmented(in: host) === control)
             }
-            move(from: 0, to: 3)
-            move(from: 0, to: 0)
-            move(from: 3, to: 3)
-            move(from: 3, to: 0)
+            move(from: airIndex, to: quotaIndex)
+            move(from: airIndex, to: airIndex)
+            move(from: quotaIndex, to: quotaIndex)
+            move(from: quotaIndex, to: airIndex)
             print("PASS: native menu segment clicks and drag from Air to Quota and back")
             window.contentView = nil
             window.close()
         }
+        func testPanelDrag() {
+            let host = NSHostingView(rootView: QuotaPanelEditor(monitor: monitor, style: .normal, visible: true)
+                .frame(width: 330).fixedSize(horizontal: false, vertical: true))
+            let window = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.alphaValue = 0
+            window.setFrameOrigin(NSPoint(x: -32000, y: -32000))
+            window.orderBack(nil)
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            window.display()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+            func drag(_ from: CGFloat, _ to: CGFloat) {
+                for i in 0...9 {
+                    let y = from + (to - from) * min(1, CGFloat(i) / 8)
+                    let type: NSEvent.EventType = i == 0 ? .leftMouseDown : (i == 9 ? .leftMouseUp : .leftMouseDragged)
+                    let point = NSPoint(x: 296, y: host.bounds.height - y)
+                    let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: i, clickCount: 1, pressure: 1)!
+                    window.sendEvent(event)
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.016))
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.24))
+            }
+            precondition(monitor.panels == .activityFirst)
+            drag(25, 87)
+            precondition(monitor.panels == .quotaFirst, "Drag down did not reorder sections")
+            drag(87, 25)
+            precondition(monitor.panels == .activityFirst, "Drag up did not reorder sections")
+            print("PASS: section editor drag down and up")
+        }
+        func testHoverHelp() {
+            final class Fixture: NSPanel {
+                override var mouseLocationOutsideOfEventStream: NSPoint { NSPoint(x: 9, y: 9) }
+            }
+            let window = Fixture(contentRect: NSRect(x: -32000, y: -32000, width: 320, height: 200),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.alphaValue = 0
+            let anchor = AwakeInfo.AnchorView(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+            anchor.message = "Fixture"
+            window.contentView!.addSubview(anchor)
+            window.orderBack(nil)
+            defer { window.contentView = nil; window.close() }
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.enterExitEvent(with: type, location: NSPoint(x: 9, y: 9), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, trackingNumber: 1, userData: nil)!
+            }
+            anchor.mouseEntered(with: event(.mouseEntered))
+            anchor.mouseExited(with: event(.mouseExited))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+            precondition(window.childWindows?.first == nil)
+            anchor.mouseEntered(with: event(.mouseEntered))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.28))
+            precondition(window.childWindows?.first?.isVisible == true && window.childWindows?.first?.ignoresMouseEvents == true)
+            anchor.mouseExited(with: event(.mouseExited))
+            precondition(window.childWindows?.first == nil)
+            print("PASS: hover enter, early cancellation, passive help and exit")
+        }
+        func testProviderSelection() {
+            for notch in [false, true] {
+                let host = NSHostingView(rootView: QuotaProviderPicker(monitor: monitor, notch: notch))
+                let window = NSPanel(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                                     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = host
+                window.alphaValue = 0
+                window.setFrameOrigin(NSPoint(x: -32000, y: -32000))
+                window.orderBack(nil)
+                defer { window.contentView = nil; window.close() }
+                host.layoutSubtreeIfNeeded()
+                window.display()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                for choice in [QuotaProvider.antigravity, .codex] {
+                    let point = NSPoint(x: host.bounds.width * (choice == .codex ? 0.25 : 0.75), y: host.bounds.midY)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        window.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+                    }
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+                    precondition(monitor.selectedProvider(notch: notch) == choice)
+                    precondition(monitor.selectedProvider(notch: !notch) == .codex)
+                }
+            }
+            print("PASS: independent provider icon clicks and return")
+        }
+        if CommandLine.arguments.contains("--picker") { testProviderSelection(); return }
+        if CommandLine.arguments.contains("--hover") { testHoverHelp(); return }
+        if CommandLine.arguments.contains("--drag") { testPanelDrag(); return }
+        try panel(Meter(previewTab: .air, monitor: monitor), name: "no-sensor", dark: false)
+        try render(QuotaPanelEditor(monitor: monitor, style: .normal, visible: false)
+            .frame(width: 330).padding(16).background(Color(nsColor: .windowBackgroundColor)), "edit-panels")
+        let tip = Meter(previewTab: .settings, monitor: monitor)
+        tip.settingsCategory = .other
+        tip.showingTabHint = true
+        try panel(tip, name: "tab-hint", dark: false)
         try panel(air, name: "menu-air", dark: false)
         testNavigation()
         try panel(Meter(previewTab: .awake, monitor: monitor), name: "menu-awake", dark: true)
+        try panel(Meter(previewTab: .awake, monitor: monitor), name: "menu-awake-light", dark: false)
         try panel(Meter(previewTab: .traffic, monitor: monitor), name: "menu-traffic", dark: false)
         let settings = Meter(previewTab: .settings, monitor: monitor)
+        settings.settingsCategory = .activity
+        settings.activitySection = .display
+        try panel(settings, name: "menu-display", dark: true)
+        settings.activitySection = .connection
+        try panel(settings, name: "menu-connection", dark: false)
         settings.settingsCategory = .appearance
         try panel(settings, name: "menu-appearance", dark: false)
         let status = MenuBarQuotaStatusLabel(monitor: monitor, display: display, ribbon: true, mark: .mono)
@@ -438,8 +550,13 @@ struct QuotaPreview {
         try panel(settings, name: "menu-other", dark: true)
         settings.settingsCategory = .about
         try panel(settings, name: "menu-about", dark: false)
+        guard FileManager.default.fileExists(atPath: "Resources/Guide/\(lang)-air.png") else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "Run the guide preview from the project root."])
+        }
         let tutorial = WelcomeGuide(layout: TabLayout(), hasNotch: true)
         try render(MenuPanel(meter: air, open: {}), "welcome-menu", fitting: true)
+        try render(WelcomeGuideView(guide: tutorial, finish: { _ in }, showPoster: true)
+            .frame(width: 400, height: 310), "welcome-small", dark: true)
         for step in tutorial.steps {
             precondition(tutorial.step == step)
             let card = WelcomeGuideView(guide: tutorial, finish: { _ in }, showPoster: true)
@@ -475,7 +592,7 @@ struct QuotaPreview {
             let geometry = NotchGeometry(screen: CGRect(x: 0, y: 0, width: 1512, height: 982),
                                          cutout: (756 - width / 2)...(756 + width / 2), height: 32, style: style,
                                          page: page, taskCount: monitor.activity?.tasks.count ?? 0,
-                                         hasQuota: !monitor.targets.isEmpty, edgeHandle: edge)
+                                         hasQuota: !monitor.targets.isEmpty, quotaRows: monitor.notchRows, edgeHandle: edge)
             let view = NotchContent(meter: air, awake: air.awake, presentation: presentation,
                                     initialGeometry: geometry, refractionRegion: nil)
                 .environment(\.previewHoveredTask, hover)
@@ -484,6 +601,38 @@ struct QuotaPreview {
                                            startPoint: .topLeading, endPoint: .bottomTrailing))
             try render(view, "notch-" + name, dark: true)
         }
+        monitor.preview(readings, tasks: tasks)
+        try notch(.ai, "switch")
+        monitor.notchProvider = .antigravity
+        try notch(.ai, "antigravity", edge: true)
+        monitor.displayPreferences = .init(showAll: false)
+        monitor.dashboardProvider = .antigravity
+        try dashboard("provider", width: 309, expanded: false, dark: false)
+        monitor.displayPreferences = .init(showAll: true, dynamicAll: true)
+        try notch(.ai, "all")
+        monitor.displayPreferences.compact = true
+        try render(QuotaPanelEditor(monitor: monitor, style: .normal, visible: false)
+            .frame(width: 295).padding(16).background(Color(nsColor: .windowBackgroundColor)), "menu-settings")
+        try render(DynamicQuotaOptions(monitor: monitor)
+            .frame(width: 309).padding(16).background(Color(nsColor: .windowBackgroundColor)), "dynamic-settings")
+        settings.storageBreakdown = StorageBreakdown(airBytes: 3565158, airRows: 17580, trafficAppsBytes: 2726298,
+                                                     trafficAppsRows: 946, trafficHostsBytes: 542720, trafficHostsRows: 141)
+        try render(BackupView(meter: settings, selected: [.general, .display, .quota, .air, .trafficApps])
+            .background(Color(nsColor: .windowBackgroundColor)), "backup")
+        try render(BackupView(meter: settings).background(Color(nsColor: .windowBackgroundColor)), "backup-dark", dark: true)
+        try notch(.ai, "compact")
+        try dashboard("compact", width: 309, expanded: false, dark: true)
+        let extras = (1...5).map { i in
+            (CodexProfile(id: UUID(), label: "Demo Account \(i)", connected: true, enabled: true), ProviderState(snapshot: codex))
+        }
+        monitor.preview(readings, tasks: tasks, extra: extras)
+        precondition(monitor.notchRows == 4)
+        try notch(.ai, "compact-scroll")
+        monitor.preview(readings, tasks: tasks)
+        monitor.displayPreferences = .init()
+        monitor.notchProvider = .codex
+        monitor.dashboardProvider = .codex
+        if CommandLine.arguments.contains("--controls") { return }
         try notch(.air, "air")
         var liquid = display
         liquid.name = "DAIKIN · DEMO"

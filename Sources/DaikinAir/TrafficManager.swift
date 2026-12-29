@@ -52,6 +52,7 @@ final class TrafficManager: ObservableObject {
     let collector: TrafficCollectorEngine
     let controlEngine: TrafficControlEngine
     private let store: TrafficStore?
+    var backupStore: TrafficStore? { store }
 
     // Navigation & Filter State
     @Published var subTab: TrafficSubTab = .overview {

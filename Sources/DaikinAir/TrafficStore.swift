@@ -332,6 +332,7 @@ enum TrafficFormatter {
 
 final class TrafficStore: @unchecked Sendable {
     private let database: OpaquePointer
+    let backupPath: String
     private let queue = DispatchQueue(label: "local.skylight.traffic.store", qos: .utility)
 
     init?(url: URL? = nil) {
@@ -364,6 +365,7 @@ final class TrafficStore: @unchecked Sendable {
         }
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: resolvedPath)
 
+        backupPath = resolvedPath
         let schema = """
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL; PRAGMA journal_size_limit=4194304; PRAGMA wal_autocheckpoint=512; PRAGMA cache_size=-2048;

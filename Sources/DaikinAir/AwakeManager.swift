@@ -1357,7 +1357,7 @@ final class AwakeManager: ObservableObject {
         var lockText: String
         var lockUnit: AwakeIdleTimeUnit = .minutes
         // Missing on v3.2 profiles.
-        var videoProtection: Bool?
+        var videoProtection: Bool? = true
         var protectVideo: Bool {
             get { videoProtection ?? true }
             set { videoProtection = newValue }
@@ -3402,5 +3402,24 @@ final class AwakeManager: ObservableObject {
         Task.detached {
             _ = AwakeCommandRunner.run("/usr/bin/pmset", ["displaysleepnow"], timeout: 5)
         }
+    }
+}
+
+extension AwakeManager {
+    var backupTimers: BackupSettings.Awake {
+        .init(mains: .init(profiles[false]!), battery: .init(profiles[true]!), keyboard: followKeyboardLight)
+    }
+
+    func restoreTimers(_ settings: BackupSettings.Awake) {
+        for battery in [false, true] {
+            let timer = battery ? settings.battery : settings.mains
+            guard var profile = profiles[battery] else { continue }
+            profile.timerPreset = timer.preset
+            profile.customMinutes = timer.minutes
+            profile.protectVideo = timer.video
+            profile.showMenuBarLED = timer.led
+            save(profile, for: battery)
+        }
+        followKeyboardLight = settings.keyboard
     }
 }

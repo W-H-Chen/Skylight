@@ -412,9 +412,90 @@ private func testActivityDatabase() throws {
     precondition(!state.due(at: now.addingTimeInterval(9), forced: true))
     precondition(!state.due(at: now.addingTimeInterval(170), forced: false))
     precondition(state.due(at: now.addingTimeInterval(181), forced: false))
+    for layout in QuotaPanelLayout.allCases {
+        precondition(layout.swapped.swapped == layout)
+        for section in [QuotaPanelLayout.Section.activity, .quota] {
+            let changed = layout.toggling(section)
+            precondition(!changed.order.isEmpty)
+            if layout.order.count == 1 && layout.order.contains(section) { precondition(changed == layout) }
+            else { precondition(changed.order.contains(section) != layout.order.contains(section)) }
+        }
+    }
+    let methods = CLIInstallMethod.choices(for: .antigravity, upgrade: false)
+    precondition(methods == [.google, .brewAgy])
+    precondition(CLIInstallMethod.choices(for: .antigravity, upgrade: true) == [.google, .upgradeAgy])
+    precondition(CLIInstallMethod.choices(for: .codex, upgrade: false) == [.brewCodex, .npm])
+    for method in CLIInstallMethod.allCases {
+        let command = method.command ?? ""
+        precondition(!command.isEmpty && !command.contains("sudo"))
+    }
+    precondition(CLIInstallMethod.google.command?.contains("https://antigravity.google/cli/install.sh") == true)
     let suite = "Skylight.QuotaTest." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
+    do {
+        let name = suite + ".panels"
+        let preferences = UserDefaults(suiteName: name)!
+        defer { preferences.removePersistentDomain(forName: name) }
+        let isolated = QuotaMonitor(defaults: preferences, fetch: { _, _ in preconditionFailure("No accounts") },
+            read: { details in
+                .ready([CodexActivity(id: "fixture", start: now, updated: now, step: .working,
+                                      title: details ? "example" : nil, progress: nil)])
+            }, listenForChanges: false)
+        precondition(isolated.panels == .activityFirst)
+        isolated.arrange(.activityOnly)
+        isolated.setVisible(.menu, true)
+        precondition(isolated.needsActivity && !isolated.needsQuota)
+        isolated.setDetails(true)
+        for _ in 0..<200 where isolated.activity?.tasks.first?.title == nil {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(isolated.activity?.tasks.first?.title == "example")
+        isolated.arrange(.quotaOnly)
+        precondition(isolated.needsQuota && !isolated.needsActivity && isolated.activity == nil)
+        isolated.setNotch(.ai)
+        precondition(isolated.needsActivity && isolated.needsQuota)
+        isolated.setNotch(nil)
+        isolated.setVisible(.menu, false)
+        precondition(QuotaMonitor(defaults: preferences, listenForChanges: false).panels == .quotaOnly)
+        precondition(Set(preferences.persistentDomain(forName: name)?.keys.map { $0 } ?? []) == ["quotaPanelLayout.v1", "codexActivityText"])
+        let drag = ReorderDrag<QuotaPanelLayout.Section>()
+        let order = QuotaPanelLayout.activityFirst.order
+        drag.item = .activity
+        drag.delta = 32
+        precondition(drag.offset(.quota, in: order, pitch: 62) == -62)
+        drag.item = .quota
+        drag.delta = -32
+        precondition(drag.offset(.activity, in: order, pitch: 62) == 62)
+        drag.reset()
+        precondition(drag.offset(.activity, in: order, pitch: 62) == 0)
+        isolated.preview([.codex: .init(), .antigravity: .init()], tasks: [])
+        precondition(isolated.notchRows == 1 && isolated.displayPreferences.showAll)
+        isolated.notchProvider = .antigravity
+        precondition(isolated.selectedProvider(notch: true) == .antigravity && isolated.selectedProvider(notch: false) == .codex)
+        isolated.displayPreferences.dynamicAll = true
+        precondition(isolated.notchRows == 2)
+        isolated.displayPreferences.compact = true
+        precondition(isolated.notchRows == 1 && isolated.targets.count == 2)
+        precondition(isolated.displayPreferences.dynamicColumns(for: 2) == 2)
+        precondition(isolated.displayPreferences.dynamicColumns(for: 1) == 1)
+        isolated.displayPreferences.dynamicAll = false
+        precondition(isolated.displayPreferences.dynamicColumns(for: 2) == 1)
+        isolated.displayPreferences.dynamicAll = true
+        isolated.displayPreferences.showAll = false
+        precondition(isolated.displayPreferences.dynamicColumns(for: 2) == 2 && isolated.notchRows == 1)
+        let old = Data(#"{"showAll":false,"applyToNotch":true,"compact":true}"#.utf8)
+        precondition((try? JSONDecoder().decode(QuotaDisplayPreferences.self, from: old)) == .init(showAll: false, dynamicAll: false, compact: true))
+        isolated.displayPreferences.showAll = true
+        precondition(QuotaMonitor(defaults: preferences, listenForChanges: false).displayPreferences == isolated.displayPreferences)
+        precondition(NotchGeometry.quotaAreaHeight(rows: 7) == NotchGeometry.quotaAreaHeight(rows: 3))
+        isolated.preview([.codex: .init()], tasks: [])
+        precondition(isolated.selectedProvider(notch: true) == .codex)
+        preferences.set(Data([0]), forKey: "quotaDisplay.v1")
+        precondition(QuotaMonitor(defaults: preferences, listenForChanges: false).displayPreferences == .init())
+        print("PASS: quota display, provider fallback, drag offsets and notch bounds")
+        print("PASS: section order, visibility, independent task text, notch demand and preference isolation")
+    }
     let calls = OSAllocatedUnfairLock(initialState: [QuotaProvider]())
     let reads = OSAllocatedUnfairLock(initialState: [Bool]())
     let cancelledWork = OSAllocatedUnfairLock(initialState: false)

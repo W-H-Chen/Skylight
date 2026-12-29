@@ -110,6 +110,8 @@ for binary in "$EXECUTABLE" "$HELPER_DST" "$PMSET_DST"; do
 done
 
 cp "$ROOT_DIR/Resources/Info.plist" "$STAGE_DIR/Contents/Info.plist"
+cp -R "$ROOT_DIR/Resources/CLI" "$RESOURCES_DIR/"
+chmod 755 "$RESOURCES_DIR"/CLI/*.command
 cp -R "$ROOT_DIR/Resources/Guide" "$RESOURCES_DIR/"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 cp "$ROOT_DIR"/Resources/AppIcon-{night,pearl,breeze,sunrise}.png "$RESOURCES_DIR/"
