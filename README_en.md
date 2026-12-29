@@ -178,3 +178,32 @@ bash verify-build.sh
 </details>
 
 Thanks to [Phicomm-IO](https://phicomm-io.github.io), [IoTCloud Community MQTT](https://github.com/phicomm-io/iotcloud-community-mqtt) and [IoTCloud](https://mqtt.fjrcn.cn/#/login) for the sensor integration.
+
+## License
+
+Skylight is a free, source-available macOS app. You are welcome to use it, study its code, share ideas and contribute improvements.
+
+**You may**
+
+- Use Skylight free of charge for personal use or internally within a business.
+- View, study and modify the source code and create derivative works.
+- Share and redistribute original or modified versions free of charge, provided you retain the original author credits and identify the source project.
+
+**Without written permission from the original author, you may not**
+
+- Sell Skylight or charge for downloads or distribution.
+- Sell or charge for modified, repackaged or renamed versions.
+- Turn Skylight or any derivative into paid or members-only software, or charge for access indirectly.
+- Impersonate the original author or an official distribution channel to publish the software or profit from it.
+
+**Official versions of Skylight are always free. If you paid for a copy, check its source carefully.** Download Skylight from the [official GitHub repository](https://github.com/W-H-Chen/Skylight).
+
+## Disclaimer
+
+The software is provided as is. The author and contributors make no express or implied warranties regarding security, stability, accuracy, compatibility or fitness for any purpose.
+
+Please assess the risks before use. To the fullest extent permitted by applicable law, the author and contributors are not liable for any direct or indirect losses arising from using, modifying or being unable to use the software, including data loss, device damage, system malfunctions, account issues and financial losses.
+
+Skylight is an independently developed third-party app. It is not affiliated with, authorized by or endorsed by the brands, manufacturers or service providers mentioned. All trademarks and other intellectual property belong to their respective owners.
+
+[Read the full license and disclaimer](LICENSE)
