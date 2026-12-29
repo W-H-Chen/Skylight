@@ -6,7 +6,7 @@
 
 [简体中文](README.md) · **English**　｜　[Download for Mac](https://github.com/W-H-Chen/Skylight/releases/latest) · [Changelog](CHANGELOG.md)
 
-macOS 13+ · Apple silicon & Intel · [v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0)
+macOS 13+ · Apple silicon & Intel · Source v4.1.1 · [Stable release](https://github.com/W-H-Chen/Skylight/releases/latest)
 
 </div>
 
@@ -37,11 +37,11 @@ Keep working while Codex checks a build in another window. Hover over the notch 
 - **Completed and unread** — See how long ago each task finished. It leaves the list once Codex marks it as read.
 - **More than three tasks** — Scroll down to see the rest. Swipe sideways with two fingers to switch to air quality.
 
-Under **Quota → Local Codex activity**, turn on **Show task status**. You can follow tasks without adding a quota account. To see the text shown in the demo, enable **Show task titles and progress**. Remember that anyone watching a screen share can see it too.
+Under **Quota → AI activity**, turn on **Show task status**. You can follow tasks without adding a quota account. To see the text shown in the demo, enable **Show task titles and progress**. Remember that anyone watching a screen share can see it too.
 
 ### Keep tasks close with the Crystal Orb
 
-Turn on **Crystal Orb** in **Settings → Appearance → Notch**. Drag the orb to a convenient spot on any display. Skylight remembers where you put it. **Click once to check your tasks and again to close the panel.** Swipe sideways with two fingers to check the air.
+Turn on **Crystal Orb** in **Settings → Activity → Dynamic Display**. Drag the orb to a convenient spot on any display. Skylight remembers where you put it. **Click once to check your tasks and again to close the panel.** Swipe sideways with two fingers to check the air.
 
 <p align="center"><img src="docs/demos/en-orb.gif" width="580" alt="Dragging the Crystal Orb, opening the panel and switching from Air to the AI task list." /></p>
 
@@ -54,20 +54,26 @@ With **Rotate Logo During AI Tasks** enabled, the logo spins while Codex works o
 | <img src="docs/demos/en-island.gif" width="410" alt="The Dynamic Island expands to show task counts, quota and an air alert." /> | <img src="docs/demos/en-handle.gif" width="410" alt="Resting the pointer at the top center opens a scrollable task list." /> |
 | Live Activities show task counts, quota and alerts on models with a Dynamic Island. Requires macOS 27.3 or later. | On a display without a notch, hold the pointer against the top center edge for half a second to open the panel. Move away to hide it. |
 
-Enable each option separately in **Settings → Appearance → Notch**. The notch, orb and handle open to AI by default. You can also choose **Air** or **Auto**.
+Enable each option separately in **Settings → Activity → Dynamic Display**. The notch, orb and handle open to AI by default. You can also choose **Air** or **Auto**.
 
 ### Check your remaining quota
 
-Add multiple Codex accounts under **Quota** to compare five-hour and weekly allowances, reset times and available reset cards where reported. Pin one account's balance to the menu bar or turn on alerts for low quota and unusually fast usage.
+**AI activity** comes first in Quota. Click **Manage** to drag sections into a different order. Use the minus button to hide a section and add it back later.
+
+Use **Accounts** to add Codex logins or check the current Antigravity CLI account. Scroll to compare five-hour and weekly balances, reset times and available reset cards.
+
+<p align="center"><img src="docs/demos/en-quota.gif" width="640" alt="Switch from Traffic to Quota and scroll through the balances and reset times of two sample accounts." /></p>
+
+**Choose separate layouts for the menu bar and Dynamic Display.** For example, choose **By icon** in **Quota → Manage** to view one service at a time. In **Settings → Activity → Dynamic Display**, enable the AI quota page, choose **Show all** and turn on compact mode to fit two accounts per row in the notch, top handle or crystal orb.
 
 <details>
-<summary>Account panel and refresh settings</summary>
+<summary>Compact layout and refresh settings</summary>
 
-<p align="center"><img src="docs/screenshots/v382-en-quotas.png" width="640" alt="Remaining Codex quota, reset times and per-account refresh controls" /></p>
+<p align="center"><img src="docs/demos/en-notch-compact.png" width="514" alt="Compact quota rings and percentages for Codex and Antigravity side by side." /></p>
 
 - Sign in through a browser or with a device code. Give accounts names, groups or tags later. The official Codex tool manages additional logins separately, leaving your current login in place.
 - Each account has its own refresh interval and last update time. New accounts refresh only when viewed. With adaptive refresh, the local account updates more often while Codex runs a task. Other accounts follow their own usage patterns.
-- You can also check the account currently signed in to the Antigravity CLI (`agy`). Skylight displays reset cards without redeeming them.
+- Pin one account’s balance to the menu bar or enable alerts for low quota and unusually fast usage. Skylight displays reset cards without redeeming them.
 
 </details>
 
@@ -79,9 +85,13 @@ Twenty minutes left on a build? Set **Awake** to half an hour and click **Turn O
 
 Regular Awake prevents idle sleep. To keep a MacBook working with the lid shut, enable **Closed-Lid Awake** separately. Installing its restricted helper requires administrator approval. You can revoke access in Awake. Keep the MacBook ventilated and end the session before putting it in a bag.
 
+Open **Awake → Advanced Settings** for external display mode, keyboard lighting and video playback. Recognized video playback pauses the idle timer by default. Hover over ⓘ to learn what each option does and why other apps may be keeping your Mac awake.
+
 ## See how your air changes throughout the day
 
-Connect a Daikin air sensor running compatible Phicomm-IO firmware over your local network or IoTCloud in **Settings → Connection**.
+Connect a Daikin air sensor running compatible Phicomm-IO firmware over your local network or IoTCloud in **Settings → Activity → Connection**.
+
+If no sensor is connected, the Air tab links directly to connection settings.
 
 **Check the air from the notch.** Hover over the notch and swipe sideways with two fingers to open **Air**. See PM2.5, PM10, CO₂, temperature, humidity and TVOC together. Readings outside your chosen range pulse pale yellow.
 
@@ -103,9 +113,22 @@ If you mainly follow AI tasks and keep your Mac awake, you can show just **Quota
 
 <p align="center"><img src="docs/demos/en-tabs.png" width="520" alt="Top Tabs with Quota first and Awake second. Air and Traffic are hidden. Each tab has a drag handle and a visibility switch." /></p>
 
-Choose your tabs at the end of the tour, or go to **Settings → Other → Top Tabs** anytime. Use the switches to hide or show tabs. Drag the double-line handle (=) up or down to reorder them. Keep at least one tab visible, or click **Reset** to restore the default layout.
+All four tabs are visible by default in this order — Quota, Awake, Air and Traffic. The first time you open the menu bar panel, Skylight highlights the tab controls. In **Settings → Other → Top Tabs**, use the switches to hide or show tabs and drag the handles to reorder them. Keep at least one tab visible.
 
 Hiding a tab leaves monitoring and background refresh running as configured. To turn a feature off, use the controls on its tab.
+
+## Backup and restore
+
+Moving to another Mac? Choose settings or history in **Settings → Other → Backup & Restore**. The footer shows the size of the selected history. Choose again on import. Only selected settings are replaced, and existing history takes precedence.
+
+<details>
+<summary>Preview the backup categories</summary>
+
+<p align="center"><img src="docs/demos/en-backup.png" width="476" alt="Three settings groups and two history categories selected, totaling 6.0 MB of history." /></p>
+
+History is opt-in. Select air readings, app traffic, sites and domains, or traffic alerts separately. Keep backups private. Files are unencrypted and can include device IDs, app names and visited domains. Credentials, chats, sensor connections, permissions, lid and lock policies stay on the original Mac.
+
+</details>
 
 <details>
 <summary>Photos and window screenshots, including earlier versions with Chinese labels</summary>
@@ -127,7 +150,7 @@ Requires **macOS 13 or later**. The universal build runs on Apple silicon and In
 
 1. Get the Universal ZIP from [GitHub Releases](https://github.com/W-H-Chen/Skylight/releases/latest). You can verify it against the SHA-256 checksum on the release page. Version 4.0 is ad hoc signed and has not been notarized by Apple.
 2. Quit any previous version, unzip the archive and drag Skylight into Applications. Open the app.
-3. Try the interactive tour on first launch. Replay it anytime in **Settings → About → Getting Started**.
+3. Try the interactive tour on first launch or skip it. Replay it anytime in **Settings → About → Getting Started**.
 
 <details>
 <summary>Data and permissions</summary>

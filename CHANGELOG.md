@@ -6,6 +6,44 @@ Skylight brings air quality, Awake, network traffic and AI quotas to the macOS m
 
 ---
 
+## v4.1.1 · Build 75 · 2026-12-29
+
+### 备份与恢复
+
+- 备份与历史存储共用窗口样式和彩色分类。勾选时同步显示历史合计。导出显示本机占用，导入按文件中的记录统计。若文件在预览后发生变化，将停止导入。
+
+- 在「设置 → 其他 → 备份与恢复」中，按需勾选配置和历史存储，导出为本地文件。导入前可再次选择项目。配置仅替换所选项，历史记录合并时保留本机已有数据。
+- 空气质量、应用流量、站点与域名、流量提醒可分别备份。文件未加密，请妥善保管。备份不含登录凭据、对话内容、传感器连接或系统授权。
+- 配置分为通用外观与标签、灵动显示、额度布局、常醒计时、空气刷新和流量限额六类。不转移合盖与锁屏策略、单个网络限额和账号授权。常醒运行时可取消勾选常醒配置，继续恢复其他项目。
+- 历史默认不导出。文件可能含设备标识、网络名称和访问过的域名，请仅从可信来源恢复。导入先校验文件完整性，再合并所选记录，重复恢复不会重复累计流量。
+
+### 额度与灵动显示
+
+- 额度页默认先显示 AI 活动。点「管理」拖动双横线排序、隐藏或恢复板块。点「账号」管理登录与分组。缺少 Codex 或 Antigravity 命令行工具时可选择安装方式。
+- 点图标切换 Codex 与 Antigravity，也可展示全部账号。在「设置 → 活动 → 灵动显示」中单独选择「全部展示」和紧凑显示，可在刘海、顶部把手和水晶悬浮球中每行显示两个账号。菜单栏和独立窗口保留完整卡片。
+- 「设置 → 活动 → 灵动显示」集中管理刘海、顶部把手、水晶悬浮球和灵动岛，样式保留在「外观」。空气页可直达「活动 → 连接」设置大金传感器。
+
+### 常醒与新手引导
+
+- 常醒的仅外屏模式、键盘背光和视频计时移至高级设置。电源与电池模式默认在观看视频时暂停空闲计时，保留手动选择。悬停在 ⓘ 上可查看说明和其他应用的防休眠请求。
+- 欢迎页可直接跳过引导，跳过后会提示如何重看。新用户默认显示额度、常醒、空气、流量四个标签。首次打开菜单栏可在「其他」中拖动排序或隐藏不用的标签。
+
+### English
+
+- Backup and History Storage share a panel design and category colors. Review the selected history size, using local storage on export and the file contents on import. Restore stops if the file changes after preview.
+
+- In Settings → Other → Backup & Restore, choose settings and history to export to a local file. Choose again on import. Selected settings are replaced and existing history takes precedence.
+- Back up air quality, traffic by app, sites and domains, and alerts separately. Keep the unencrypted file private. Credentials, chats, sensor connections and system permissions are excluded.
+- AI activity comes first in Quota. Use Manage to drag, hide or restore sections, and Accounts for sign-ins and groups. Choose an installation method for missing Codex or Antigravity command-line tools.
+- Switch between Codex and Antigravity by icon or show all accounts. Set the layout independently in Activity → Dynamic Display. With Show all, the notch, top handle and crystal orb can fit two per row. The menu bar and standalone window retain full cards.
+- Settings → Activity → Dynamic Display groups the notch, top handle, crystal orb and Dynamic Island. Styles stay in Appearance. Open Daikin connection settings directly from Air.
+- External display mode, keyboard lighting and video timing are under Advanced Settings in Awake. Video pauses the idle timer by default on battery and AC power. Saved choices are preserved. Hover over ⓘ to learn about sleep requests from other apps.
+- Skip the tour from the welcome page and see where to replay it. New installations start with Quota, Awake, Air and Traffic. The first menu visit highlights where to drag or hide tabs in Other.
+- Choose among tabs and appearance, Dynamic Display, quota layout, Awake timers, air refresh intervals and traffic limits. Lid and lock policies, per-network limits and authorizations do not transfer. Deselect Awake to restore other settings while it is active.
+- History is opt-in on export and can contain device IDs, network names and domains. Restore only trusted files. Import checks file integrity before merging. Repeated imports do not add the same traffic twice.
+
+---
+
 ## [v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0) · Build 71 · 2026-12-28
 
 可从 v3.8 直接升级。已有用户可在「设置 → 关于 → 新手引导」中查看新功能。
