@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Skylight for Mac · 通过刘海和水晶悬浮球查看 AI 任务进度，管理 Mac 常醒、空气质量和网络流量。">
+  <meta name="theme-color" content="#000000">
+  <title>Skylight for Mac</title>
+  <link rel="icon" href="demos/skylight.png">
+  <link rel="stylesheet" href="site.css?v=5">
+  <script defer src="trial.js?v=5"></script>
+</head>
+<body>
+<header>
+  <nav>
+    <a class="brand" href="#top"><img src="demos/skylight.png" width="32" height="32" alt="">Skylight</a>
+    <a href="#features" data-en="Explore">探索功能</a>
+    <a class="github" href="https://github.com/W-H-Chen/Skylight">GitHub ↗</a>
+    <button id="lang" data-en="中文">EN</button>
+    <a class="cta" href="#download" data-en="Download">下载</a>
+  </nav>
+</header>
+<main id="top">
+  <section id="intro" aria-labelledby="name">
+    <div class="hero">
+      <div class="headline">
+        <h1 id="name">Skylight</h1>
+        <p data-en="Your AI tasks. A glance away.">抬眼，就知道 AI 忙到哪了。</p>
+        <a class="cta" href="https://github.com/W-H-Chen/Skylight/releases/latest" data-en="Download for Mac">下载 Mac 版</a>
+      </div>
+      <div class="portrait" role="img" aria-label="Skylight 示例。左侧水晶球显示空气质量，中央刘海显示 AI 任务，右侧菜单栏已开启合盖不休眠。">
+        <div class="desktop">
+          <div class="bar"></div>
+          <div class="cutout"></div>
+          <div class="card hero-card"></div>
+          <div class="hero-orb">
+            <div class="crystal"><img alt="" src="demos/skylight.png"></div>
+            <div class="card floating show-air"></div>
+          </div>
+          <div class="hero-menu"></div>
+          <i class="pointer"></i>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="features" aria-label="Skylight">
+    <div class="viewer">
+      <div class="choices"></div>
+      <div class="stage">
+        <div class="scene">
+          <div class="shadow"></div>
+          <div class="rig">
+            <div class="deck" aria-hidden="true">
+              <div class="keys"></div>
+              <div class="pad"></div>
+            </div>
+            <div class="lip"></div>
+            <div class="aluminum"></div>
+            <div class="lid-edge"></div>
+            <div class="frame lid">
+              <div id="desktop" class="desktop">
+                <div class="bar" aria-hidden="true"></div>
+                <div class="cutout" aria-hidden="true"></div>
+                <div id="trial">
+                  <button id="notch" aria-controls="panel" aria-label="灵动刘海"></button>
+                  <button id="orb" class="crystal" aria-controls="panel" aria-label="水晶悬浮球" hidden>
+                    <img src="demos/skylight.png" draggable="false" alt="">
+                  </button>
+                  <button id="prompt"></button>
+                  <div id="panel" class="card" role="group" aria-labelledby="notch" hidden></div>
+                </div>
+                <div id="film" aria-hidden="true"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="result" aria-live="polite"></div>
+        <div class="under"><span id="hint" aria-live="polite"></span>
+          <button id="again" hidden><span aria-hidden="true">↻</span> <span data-en="Replay">重播</span></button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section id="download">
+    <img src="demos/skylight.png" alt="" width="100" height="100">
+    <h2 data-en="Get Skylight for Mac.">让 Skylight 住进你的 Mac。</h2>
+    <p>macOS 13+　·　Apple Silicon &amp; Intel</p>
+    <a class="cta" href="https://github.com/W-H-Chen/Skylight/releases/latest" data-en="Download latest release ↗">下载最新版本 ↗</a>
+  </section>
+</main>
+<footer>
+  <a href="https://github.com/W-H-Chen/Skylight#readme" data-en="User guide">使用指南</a>
+  <a href="https://github.com/W-H-Chen/Skylight/blob/main/CHANGELOG.md" data-en="Release notes">更新日志</a>
+  <a href="https://github.com/W-H-Chen/Skylight/issues" data-en="Feedback">反馈</a>
+  <a href="https://github.com/W-H-Chen/Skylight/blob/main/LICENSE" data-en="License">许可</a>
+</footer>
+</body>
+</html>
