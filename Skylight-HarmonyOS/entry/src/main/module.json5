@@ -1,0 +1,44 @@
+{
+  "module": {
+    "name": "entry",
+    "type": "entry",
+    "description": "$string:module_desc",
+    "mainElement": "EntryAbility",
+    "deviceTypes": ["phone", "tablet", "2in1"],
+    "deliveryWithInstall": true,
+    "installationFree": false,
+    "pages": "$profile:main_pages",
+    "abilities": [
+      {
+        "name": "EntryAbility",
+        "srcEntry": "./ets/entryability/EntryAbility.ets",
+        "description": "$string:module_desc",
+        "icon": "$media:skylight",
+        "label": "$string:app_name",
+        "startWindowIcon": "$media:skylight",
+        "startWindowBackground": "$color:page",
+        "launchType": "singleton",
+        "orientation": "auto_rotation",
+        "exported": true,
+        "skills": [{ "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] }]
+      }
+    ],
+    "extensionAbilities": [
+      {
+        "name": "AirFormAbility",
+        "srcEntry": "./ets/widget/AirFormAbility.ets",
+        "type": "form",
+        "label": "$string:form_name",
+        "description": "$string:form_desc",
+        "metadata": [{ "name": "ohos.extension.form", "resource": "$profile:form_config" }]
+      },
+      {
+        "name": "AirWorkAbility",
+        "srcEntry": "./ets/entryability/AirWorkAbility.ets",
+        "type": "workScheduler",
+        "exported": false
+      }
+    ],
+    "requestPermissions": [{ "name": "ohos.permission.INTERNET" }]
+  }
+}

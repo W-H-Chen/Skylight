@@ -1,0 +1,7 @@
+<resources>
+    <color name="page">#0E151A</color>
+    <color name="card">#192329</color>
+    <color name="ink">#EAF3F4</color>
+    <color name="note">#A9C1C9</color>
+    <color name="accent">#66E0CB</color>
+</resources>

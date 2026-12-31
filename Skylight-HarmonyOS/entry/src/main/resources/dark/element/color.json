@@ -1,0 +1,100 @@
+{
+  "color": [
+    {
+      "name": "page",
+      "value": "#0E151A"
+    },
+    {
+      "name": "card",
+      "value": "#192329"
+    },
+    {
+      "name": "muted",
+      "value": "#24323A"
+    },
+    {
+      "name": "ink",
+      "value": "#EAF3F4"
+    },
+    {
+      "name": "note",
+      "value": "#A9C1C9"
+    },
+    {
+      "name": "accent",
+      "value": "#66E0CB"
+    },
+    {
+      "name": "wash",
+      "value": "#123F39"
+    },
+    {
+      "name": "line",
+      "value": "#34454A"
+    },
+    {
+      "name": "good",
+      "value": "#6EDEAA"
+    },
+    {
+      "name": "good_bg",
+      "value": "#183E33"
+    },
+    {
+      "name": "watch",
+      "value": "#FFC28B"
+    },
+    {
+      "name": "watch_bg",
+      "value": "#49321E"
+    },
+    {
+      "name": "high",
+      "value": "#FF9B9F"
+    },
+    {
+      "name": "high_bg",
+      "value": "#4B282F"
+    },
+    {
+      "name": "bar_good",
+      "value": "#55B799"
+    },
+    {
+      "name": "bar_watch",
+      "value": "#DEA964"
+    },
+    {
+      "name": "bar_high",
+      "value": "#E08588"
+    },
+    {
+      "name": "primary",
+      "value": "#007669"
+    },
+    {
+      "name": "on_primary",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "chart_ink",
+      "value": "#F1F4F3"
+    },
+    {
+      "name": "picker",
+      "value": "#2D393F"
+    },
+    {
+      "name": "picker_active",
+      "value": "#4A595E"
+    },
+    {
+      "name": "picker_edge",
+      "value": "#647477"
+    },
+    {
+      "name": "chart_edge",
+      "value": "#374548"
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Skylight Air</string>
+    <string name="widget_description">Recent air readings and sample time. Tap to open.</string>
+    <string name="connect">Tap to connect a sensor</string>
+    <string name="paused">Paused</string>
+    <string name="offline">Offline</string>
+    <string name="waiting">Waiting for data</string>
+    <string name="updated">Sampled</string>
+    <string name="temp">Temp</string>
+    <string name="humidity">Humidity</string>
+    <string name="retry">Reopen</string>
+    <string name="failed">Cannot open the dashboard. Check Android System WebView.</string>
+</resources>

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/snapshot" android:orientation="vertical" android:layout_height="match_parent"
+    android:layout_width="match_parent" android:background="@drawable/widget_bg"
+    android:paddingTop="8dp" android:paddingBottom="8dp" android:paddingStart="12dp" android:paddingEnd="10dp">
+    <TextView android:id="@+id/room" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:includeFontPadding="false" android:text="@string/app_name" android:textColor="@color/accent"
+        android:textSize="13sp" android:fontFamily="sans-serif-medium" android:maxLines="1" android:ellipsize="end"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <LinearLayout android:id="@+id/box_co2" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical">
+            <TextView style="@style/WidgetLabel" android:text="CO₂"/>
+            <TextView style="@style/WidgetValue" android:id="@+id/co2" android:text="—"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/box_pm" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical">
+            <TextView style="@style/WidgetLabel" android:text="PM2.5"/>
+            <TextView style="@style/WidgetValue" android:id="@+id/pm" android:text="—"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/box_pm10" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical" android:visibility="gone">
+            <TextView style="@style/WidgetLabel" android:text="PM10"/>
+            <TextView style="@style/WidgetValue" android:id="@+id/pm10" android:text="—"/>
+        </LinearLayout>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <LinearLayout android:id="@+id/box_temp" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical">
+            <TextView style="@style/WidgetLabel" android:text="@string/temp"/>
+            <TextView style="@style/WidgetValue" android:id="@+id/temp" android:text="—"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/box_humidity" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical">
+            <TextView style="@style/WidgetLabel" android:text="@string/humidity"/>
+            <TextView style="@style/WidgetValue" android:id="@+id/humidity" android:text="—"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/box_tvoc" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="match_parent" android:gravity="center_vertical" android:orientation="vertical" android:visibility="gone">
+            <TextView style="@style/WidgetLabel" android:text="TVOC"/>
+            <TextView style="@style/WidgetValue" android:id="@+id/tvoc" android:text="—"/>
+        </LinearLayout>
+    </LinearLayout>
+    <TextView android:id="@+id/sample_time" style="@style/WidgetLabel" android:text="@string/connect"/>
+</LinearLayout>

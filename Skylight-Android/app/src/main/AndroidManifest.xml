@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.skyline.daikinair"
+    android:versionName="1.0.1" android:versionCode="2">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-feature android:name="android.software.webview" android:required="true"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <!-- Only the native sensor client may use HTTP, for firmware on private IPv4.
+         The UI runs under an isolated local HTTPS origin and blocks mixed content. -->
+    <application android:label="@string/app_name" android:icon="@drawable/air_icon"
+        android:theme="@style/AirTheme" android:allowBackup="false"
+        android:usesCleartextTraffic="true" android:fullBackupContent="false"
+        android:hardwareAccelerated="true" android:supportsRtl="false"
+        android:resizeableActivity="true" android:enableOnBackInvokedCallback="true">
+        <activity android:name=".AirActivity" android:exported="true"
+            android:launchMode="singleTask" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboardHidden|keyboard|uiMode|density|fontScale|locale|layoutDirection">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <receiver android:name=".AirWidget" android:label="@string/app_name" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+                <action android:name="android.intent.action.LOCALE_CHANGED"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/air_widget"/>
+        </receiver>
+        <service android:name=".PollJob" android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true"/>
+    </application>
+</manifest>

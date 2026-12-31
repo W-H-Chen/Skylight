@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src wss://mqtt.fjrcn.cn/mqtt wss://mqtt.fjrcn.com/mqtt; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>%BRAND%</title>
+<link rel="stylesheet" href="/air.css">
+<script defer src="/air.js"></script>
+</head>
+<body>
+<main id="content">
+  <header>
+    <img id="logo" src="/air.png" width="44" height="44" alt="">
+    <div class="grow"><div id="version">%BRAND%</div><h1 id="heading">室内空气</h1></div>
+    <button id="nav" class="plain" hidden></button>
+  </header>
+  <section id="opening" class="panel" aria-live="polite"><div class="spinner"></div></section>
+  <div id="setup" class="setup" hidden>
+    <section id="connect" class="panel stack"></section>
+    <section id="preferences" class="panel stack"></section>
+  </div>
+  <div id="dash" hidden>
+    <section class="panel" id="status">
+      <div class="summary">
+        <div class="grow">
+          <div class="row"><h2 id="room"></h2><span id="source" class="chip"></span></div>
+          <p id="sampled"></p>
+        </div>
+        <div id="controls" class="row"></div>
+      </div>
+      <div id="error" class="error" role="alert" hidden></div>
+      <p id="warm" hidden></p>
+    </section>
+    <nav id="rooms" class="row" hidden></nav>
+    <div id="sensors">
+      <section id="metrics"></section>
+      <section id="history" class="panel">
+        <div class="chart-heading">
+          <div class="grow">
+            <div class="row"><h2 id="metric-name"></h2><span id="grade" class="grade"></span></div>
+            <p id="sensor"></p>
+          </div>
+          <strong id="reading"></strong>
+        </div>
+        <nav id="periods"></nav>
+        <div id="plot" role="slider" aria-valuemin="0" tabindex="0">
+          <canvas id="lines" aria-hidden="true"></canvas>
+          <canvas id="guide" aria-hidden="true"></canvas>
+          <div id="tip" hidden aria-hidden="true">
+            <div class="row"><i id="tip-dot"></i><strong id="tip-value"></strong></div>
+            <div id="tip-date"></div>
+            <div id="tip-range"></div>
+          </div>
+          <div id="empty" hidden></div>
+        </div>
+        <div id="stats"></div>
+      </section>
+    </div>
+    <p id="footnote"></p>
+  </div>
+</main>
+</body>
+</html>

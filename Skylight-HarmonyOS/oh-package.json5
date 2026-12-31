@@ -1,0 +1,8 @@
+{
+  "modelVersion": "26.0.0",
+  "name": "skylight-air",
+  "version": "1.0.0",
+  "description": "Skylight • Air quality for HarmonyOS",
+  "dependencies": {},
+  "devDependencies": {}
+}

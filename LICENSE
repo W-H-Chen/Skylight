@@ -1,0 +1,58 @@
+Skylight 使用许可与免责声明 / Skylight License and Disclaimer
+Copyright (c) W-H-Chen
+
+使用许可
+
+Skylight 是一款免费且源代码公开的 macOS 应用，欢迎大家使用、学习、交流和参与改进。
+
+本项目允许
+
+- 个人及企业内部免费使用。
+- 查看、学习、修改源代码及二次开发。
+- 在保留原作者信息及项目来源的前提下免费分享和分发。
+
+未经原作者书面授权，禁止
+
+- 将本项目用于销售、付费下载或付费分发。
+- 将本项目修改、重新打包、更名后进行收费或销售。
+- 将本项目或其衍生版本转为付费软件、会员专享软件或以其他形式变相收费。
+- 冒充原作者或官方渠道进行发布及牟利。
+
+Skylight 官方版本始终免费。如果您通过付费渠道获取了本软件，请注意甄别。 请从 GitHub 官方仓库 (https://github.com/W-H-Chen/Skylight) 获取软件。
+
+免责声明
+
+本软件按现状提供。作者及贡献者不对其安全性、稳定性、准确性、兼容性或适用性作任何明示或默示的保证。
+
+请在使用前自行评估风险。在适用法律允许的最大范围内，作者及贡献者对因使用、修改或无法使用本软件而造成的任何直接或间接损失不承担责任，包括但不限于数据丢失、设备损坏、系统异常、账户问题及经济损失。
+
+Skylight 是独立开发的第三方软件，与所涉及的品牌、厂商及服务提供商无官方隶属、授权或背书关系。相关商标及知识产权归各自权利人所有。
+
+---
+
+License
+
+Skylight is a free, source-available macOS app. You are welcome to use it, study its code, share ideas and contribute improvements.
+
+You may
+
+- Use Skylight free of charge for personal use or internally within a business.
+- View, study and modify the source code and create derivative works.
+- Share and redistribute original or modified versions free of charge, provided you retain the original author credits and identify the source project.
+
+Without written permission from the original author, you may not
+
+- Sell Skylight or charge for downloads or distribution.
+- Sell or charge for modified, repackaged or renamed versions.
+- Turn Skylight or any derivative into paid or members-only software, or charge for access indirectly.
+- Impersonate the original author or an official distribution channel to publish the software or profit from it.
+
+Official versions of Skylight are always free. If you paid for a copy, check its source carefully. Download Skylight from the official GitHub repository (https://github.com/W-H-Chen/Skylight).
+
+Disclaimer
+
+The software is provided as is. The author and contributors make no express or implied warranties regarding security, stability, accuracy, compatibility or fitness for any purpose.
+
+Please assess the risks before use. To the fullest extent permitted by applicable law, the author and contributors are not liable for any direct or indirect losses arising from using, modifying or being unable to use the software, including data loss, device damage, system malfunctions, account issues and financial losses.
+
+Skylight is an independently developed third-party app. It is not affiliated with, authorized by or endorsed by the brands, manufacturers or service providers mentioned. All trademarks and other intellectual property belong to their respective owners.

@@ -1,0 +1,2503 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Skylight · 空气布局预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e3ebed;color:#213d42;font:14px/1.3 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif}
+nav,nav section{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+nav{justify-content:space-between;padding:12px 20px;background:#14272c;color:#ceeaed;gap:12px}
+nav b{color:#e4fffa;font-size:15px}nav small{font-size:12px;margin-left:4px}
+nav button{font:inherit;border:0;border-radius:9px;background:#203c43;color:#e4f2f5;padding:8px 11px;cursor:pointer}
+nav button.active{background:#91e4d0;color:#0c3530}
+main{max-width:100%;margin:18px auto;box-shadow:0 10px 30px #1c485010;border-radius:24px;overflow:hidden}
+main *{box-sizing:border-box;min-width:0;min-height:0;flex-shrink:0;overflow-wrap:anywhere}
+main div{display:flex;align-items:center}main .Scroll,main .Column{flex-direction:column}
+main .Scroll{justify-content:start}main .Flex{flex-wrap:wrap}
+main button{display:flex;align-items:center;justify-content:center;font:inherit;border:0;padding:0 17px;cursor:pointer;border-radius:40px;white-space:nowrap}
+main button:not(:disabled):hover{filter:brightness(.96)}
+main button:focus-visible{outline:3px solid #17aa9d;outline-offset:-4px}
+main button:disabled{cursor:default}main .Text{display:block}
+main .Divider{width:100%;height:1px}main .Blank{flex:1}
+main .Stack{position:relative;display:grid;grid-template-columns:minmax(0,1fr);align-items:center}
+main .Stack>*{grid-area:1/1}
+main .Stack>.Text{white-space:nowrap;text-align:left}
+main .Stack>canvas{min-width:0;max-width:100%}
+main .Stack .advisory-ring{pointer-events:none;animation:advisory-ring 1.65s ease-out infinite}
+main .Stack .advisory-glow{pointer-events:none;animation:advisory-glow 1.65s ease-in-out infinite alternate}
+@keyframes advisory-ring{from{opacity:.48;transform:scale(1)}to{opacity:0;transform:scale(var(--expansion),1.4)}}
+@keyframes advisory-glow{from{opacity:.14}to{opacity:.64}}
+@media(prefers-reduced-motion:reduce){main .Stack .advisory-ring,main .Stack .advisory-glow{animation:none}}
+main .TextInput{padding:0 14px;border-radius:24px}
+main .Toggle{height:27px;width:44px;border-radius:18px;background:#98acb2;padding:3px}
+main .Toggle:before{content:'';width:21px;height:21px;border-radius:50%;background:#fff}
+main .Circle{border-radius:50%}main canvas{display:block;touch-action:pan-y}
+aside{display:flex;gap:18px;flex-wrap:wrap;justify-content:center;padding:28px 0}
+aside>div{border-radius:22px}
+footer{text-align:center;padding:0 14px 20px;color:#52686f;font-size:12px}
+@media(max-width:640px){main{border-radius:0;margin:0 auto 12px}nav{padding:10px}nav button{padding:7px 8px}}
+</style>
+<nav>
+  <section><b>Skylight · 空气</b><small>离线布局预览 · 示例数据</small></section>
+  <section id="sizes"><button data-w="0">自适应</button><button data-w="1280">平板横屏</button><button data-w="800">平板竖屏</button><button data-w="844">手机横屏</button><button data-w="390">手机竖屏</button></section>
+  <section><button id="page">设置</button><button id="cards">卡片</button><button id="theme">深色</button><button id="lang">EN</button></section>
+</nav>
+<main></main>
+<footer>可点选指标和时间范围。浏览器模拟排版，具体尺寸以鸿蒙设备为准。设置页仅供预览。</footer>
+<script>
+function create({ dark=false, english=false, kits={}, overrides={}, storage=new Map(), canvas=class {} }={}) {
+  const colors = element(dark?'dark':'base', 'color'), strings = element(english?'en_US':'base','string');
+  const classes = new Map(), actions = [], instances = [];
+  const root = {kind:'root', args:[], attrs:{}, children:[]};
+  let parent = root;
+  const globals = {
+    $r(key) {
+      const [,kind,id] = key.split('.');
+      if (kind === 'media' && id === 'skylight') return id;
+      const value = (kind === 'string' ? strings : colors)[id];
+      if (value === undefined) throw Error('Unresolved ' + key);
+      return value;
+    },
+    ForEach: (items, builder, key) => {
+      if (key && new Set(items.map(key)).size !== items.length) throw Error('Duplicate ForEach key');
+      items.forEach(builder);
+    },
+    AppStorage: {setOrCreate: (key,value)=>storage.set(key,value)},
+    LocalStorage: class {}, Scroller: class { scrollTo() {} },
+    postCardAction: (_,action)=>actions.push(action),
+    CanvasRenderingContext2D:canvas, RenderingContextSettings:class {}
+  };
+  for (const type of ('ImageFit FontWeight HorizontalAlign VerticalAlign FlexAlign Alignment TextOverflow ' +
+    'ScrollDirection TextAlign BarState ButtonType FlexWrap ToggleType InputType CopyOptions TouchType MouseAction HitTestMode SafeAreaType SafeAreaEdge Curve PlayMode').split(' ')) {
+    globals[type] = new Proxy({}, { get: (_, key) => String(key) });
+  }
+  for (const kind of ('Row Column Scroll Stack Button Text TextInput Image Canvas Toggle '+
+    'Divider Flex LoadingProgress Circle Blank').split(' ')) {
+    globals[kind] = (...args)=>{
+      const node = {kind,args,children:[],attrs:{}};
+      parent.children.push(node);
+      const chain = new Proxy({}, {get(_,name) {
+        return (value,...extra)=>{
+          if (name === 'children') {
+            const saved = parent;
+            parent = node;
+            try { value(); } finally { parent = saved; }
+          } else if(name==='onVisibleAreaChange') {
+            node.attrs.thresholds=value;node.attrs[name]=extra[0];
+          } else node.attrs[name]=value;
+          return chain;
+        };
+      }});
+      return chain;
+    };
+  }
+
+  function load(id) {
+    if (Object.hasOwn(overrides,id)) return overrides[id];
+    if (classes.has(id)) return classes.get(id);
+    if (id.startsWith('core/')) return core(id.slice(5));
+    if (id.startsWith('@kit.')) return kits[id] || {};
+    if (!/^(entryability|components|pages|platform|widget)\/\w+$/.test(id)) throw Error('Unexpected import '+id);
+    const exp = {};
+    compile(id,Object.keys(globals))(exp,relative=>{
+      const name = relative.startsWith('../') ? relative.slice(3) :
+        relative.startsWith('./') ? id.split('/')[0]+'/'+relative.slice(2) : relative;
+      const exports = load(name);
+      if (!name.startsWith('components/')) return exports;
+      return Object.fromEntries(Object.keys(exports).map(key=>[key, props=>render(name,props)]));
+    },...Object.values(globals));
+    classes.set(id,exp);
+    return exp;
+  }
+  function render(id,props={}) {
+    const Klass = load(id)[id.split('/').at(-1)];
+    const instance = Object.assign(new Klass(), {dark,english,getUIContext:()=>({vp2px:size=>size})}, props);
+    instances.push(instance);
+    instance.build();
+    return instance;
+  }
+  return {load,render,root,instances,actions,colors,storage,
+    nodes(kind){return flatten(root).filter(n=>!kind||n.kind===kind);},
+    labels(){return flatten(root).filter(n=>typeof n.args[0]==='string').map(n=>n.args[0]);}
+  };
+}
+function demo(at=Date.UTC(2026,1,5,10,30),metric=2,period=0,elevated=false) {
+  const {Screen}=core('controller');
+  const {example, exampleTrend}=core('demo');
+  return Object.assign(new Screen(),{mode:'demo',status:'demo',sample:example(at,elevated),metric,period,
+    demoElevated:elevated,trend:exampleTrend(metric,period,at,elevated)});
+}
+function flatten(node) { return [node, ...node.children.flatMap(flatten)]; }
+const previewVersion="1.2.4 (8)";
+const element=(dir,key)=>({"base":{"color":{"page":"#F1F5F6","card":"#FFFFFF","muted":"#E8EFF0","ink":"#172A33","note":"#52686F","accent":"#00766A","wash":"#DCF4ED","line":"#D7E3E5","good":"#067557","good_bg":"#E3F6EC","watch":"#954D08","watch_bg":"#FFF0DB","high":"#AC3B43","high_bg":"#FFE9EB","bar_good":"#57BC99","bar_watch":"#E5AD63","bar_high":"#E58384","primary":"#006F65","on_primary":"#FFFFFF","chart_ink":"#262827","picker":"#E4E5E4","picker_active":"#F3F4F3","picker_edge":"#C3C6C4","chart_edge":"#D7DEDC"},"string":{"module_desc":"查看大金空气传感器的实时读数和历史趋势","form_name":"Skylight · 空气","form_desc":"查看最近一次采样和时间，轻触打开 Skylight · 空气","form_open":"打开应用连接设备","form_no_data":"暂无读数","form_t":"温度","form_h":"湿度","form_last":"上次采样","form_paused":"已暂停","form_offline":"连接中断","lock_name":"锁屏空气","lock_desc":"显示 CO₂、PM2.5 和采样时间"}},"dark":{"color":{"page":"#0E151A","card":"#192329","muted":"#24323A","ink":"#EAF3F4","note":"#A9C1C9","accent":"#66E0CB","wash":"#123F39","line":"#34454A","good":"#6EDEAA","good_bg":"#183E33","watch":"#FFC28B","watch_bg":"#49321E","high":"#FF9B9F","high_bg":"#4B282F","bar_good":"#55B799","bar_watch":"#DEA964","bar_high":"#E08588","primary":"#007669","on_primary":"#FFFFFF","chart_ink":"#F1F4F3","picker":"#2D393F","picker_active":"#4A595E","picker_edge":"#647477","chart_edge":"#374548"}},"en_US":{"string":{"module_desc":"Live readings and trends from your Daikin air sensor","form_name":"Skylight Air","form_desc":"Latest measurements and sample time. Tap to open Skylight Air.","form_open":"Open Skylight Air to connect","form_no_data":"No readings","form_t":"Temp","form_h":"Humidity","form_last":"Sampled","form_paused":"Paused","form_offline":"Offline","lock_name":"Air on Lock Screen","lock_desc":"CO₂, PM2.5 and sample time"}}})[dir][key];
+const views={"pages/Index":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Index = void 0;
+const _kit_AbilityKit_1 = require("@kit.AbilityKit");
+const Corners_1 = require("../platform/Corners");
+const Sampling_1 = require("../platform/Sampling");
+const air_1 = require("../core/air");
+const controller_1 = require("../core/controller");
+const network_1 = require("../core/network");
+const presentation_1 = require("../core/presentation");
+const DeviceSetup_1 = require("../components/DeviceSetup");
+const MetricGrid_1 = require("../components/MetricGrid");
+const HistoryChart_1 = require("../components/HistoryChart");
+const Network_1 = require("../platform/Network");
+const Database_1 = require("../platform/Database");
+const Cards_1 = require("../platform/Cards");
+function installedVersion() {
+    try {
+        const info = _kit_AbilityKit_1.bundleManager.getBundleInfoForSelfSync(_kit_AbilityKit_1.bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+        return info.versionName + ' (' + info.versionCode.toString() + ')';
+    }
+    catch (_) {
+        return '';
+    }
+}
+class Index {
+    constructor() {
+        this.foreground = true;
+        this.english = false;
+        this.insets = new Corners_1.PageInsets();
+        this.screen = new controller_1.Screen();
+        this.physicalCorner = 0;
+        this.windowWidth = 370;
+        this.windowHeight = 0;
+        this.failed = false;
+        this.versionLabel = installedVersion();
+        this.controller = undefined;
+        this.visible = false;
+        this.initializing = false;
+        this.disposed = false;
+        this.scroll = new Scroller();
+    }
+    t(zh, en) { return this.english ? en : zh; }
+    radius() { return (0, presentation_1.cardRadius)(this.physicalCorner, this.windowWidth); }
+    wide() { return (0, presentation_1.twoPanes)(this.windowWidth, this.windowHeight); }
+    spacious() {
+        return this.wide() && !(0, presentation_1.compactPanes)(this.windowWidth, this.windowHeight);
+    }
+    live() { return this.screen.status === 'live' || this.screen.mode === 'demo'; }
+    selectedTitle() { return (0, air_1.label)(this.screen.metric, this.english); }
+    grade() {
+        return (0, air_1.band)(this.screen.metric, this.live() ? this.screen.sample.values[this.screen.metric] : null);
+    }
+    gradeColor(shade) {
+        const tone = this.grade().tone;
+        if (tone === 'high')
+            return shade ? $r('app.color.high_bg') : $r('app.color.high');
+        if (tone === 'watch')
+            return shade ? $r('app.color.watch_bg') : $r('app.color.watch');
+        return shade ? $r('app.color.good_bg') : $r('app.color.good');
+    }
+    titleValue() {
+        const i = this.screen.metric;
+        return (0, air_1.displayValue)(i, this.screen.sample.values[i]) + ' ' + air_1.METRICS[i].unit;
+    }
+    sensorLine() {
+        const name = (0, presentation_1.deviceTitle)(this.screen, this.english);
+        if (this.screen.mode === 'demo')
+            return name + this.t(' · 示例', ' · Demo');
+        const id = (0, air_1.active)(this.screen.settings)?.device?.slice(-6).toUpperCase() || '';
+        return id && !name.toUpperCase().includes(id) ? name + ' · ' + id : name;
+    }
+    async start() {
+        if (this.initializing || this.disposed)
+            return;
+        this.initializing = true;
+        this.failed = false;
+        try {
+            const context = this.getUIContext().getHostContext();
+            if (context === undefined) {
+                this.failed = true;
+                return;
+            }
+            const archive = await (0, Database_1.archiveFor)(context);
+            if (this.disposed)
+                return;
+            const network = new Network_1.Network();
+            this.controller = new controller_1.AirController(archive, new network_1.Sources(network), new Cards_1.Cards(archive), () => network.nonce() + network.nonce(), (state) => {
+                if (this.disposed)
+                    return;
+                const changed = state.mode !== this.screen.mode;
+                this.screen = state;
+                if (changed)
+                    this.scroll.scrollTo({ xOffset: 0, yOffset: 0 });
+            });
+            const sampling = new Sampling_1.Sampling();
+            this.controller.quickSchedule = Cards_1.planPublishedCards;
+            this.controller.scheduler = (settings) => sampling.reconcile(settings);
+            if (this.visible && this.foreground)
+                await this.controller.show();
+        }
+        catch (_) {
+            if (!this.disposed)
+                this.failed = true;
+        }
+        finally {
+            this.initializing = false;
+        }
+    }
+    activate() {
+        if (this.disposed)
+            return;
+        if (!this.visible || !this.foreground) {
+            this.controller?.hide();
+            return;
+        }
+        if (this.controller === undefined)
+            this.start();
+        else
+            this.controller.show();
+    }
+    onPageShow() { this.physicalCorner = (0, Corners_1.screenCornerVp)(); this.visible = true; this.activate(); }
+    onPageHide() { this.visible = false; this.controller?.hide(); }
+    aboutToDisappear() {
+        this.disposed = true;
+        this.controller?.dispose();
+        this.controller = undefined;
+    }
+    onBackPress() {
+        if (this.screen.mode === 'demo' ||
+            (this.screen.mode === 'setup' && this.screen.settings.profiles.length > 0)) {
+            this.controller?.home();
+            return true;
+        }
+        if (this.screen.mode === 'setup' && this.screen.busy) {
+            this.controller?.setup();
+            return true;
+        }
+        return false;
+    }
+    header() {
+        Row({ space: 12 }).children(() => {
+            Image($r('app.media.skylight')).width(44).height(44).borderRadius(12).objectFit(ImageFit.Contain)
+                .accessibilityLevel('no');
+            Column({ space: 2 }).children(() => {
+                Text((0, presentation_1.appTitle)(this.english) + (this.versionLabel ? '  ' + this.versionLabel : ''))
+                    .fontSize(13).minFontSize(11).maxFontSize(13).maxLines(2).fontWeight(FontWeight.Medium).fontColor($r('app.color.note'));
+                Text(this.screen.mode === 'setup' ? this.t('设备与设置', 'Sensors & settings') :
+                    this.t('室内空气', 'Indoor air')).fontSize(24).fontWeight(FontWeight.Bold)
+                    .minFontSize(16).maxFontSize(24).maxLines(2).fontColor($r('app.color.ink'));
+            }).layoutWeight(1).alignItems(HorizontalAlign.Start);
+            if (this.screen.mode === 'home' && (0, air_1.active)(this.screen.settings)) {
+                Button(this.t('设备与设置', 'Settings')).fontSize(14).height(44)
+                    .backgroundColor($r('app.color.card')).fontColor($r('app.color.ink'))
+                    .onClick(() => { this.controller?.setup(); });
+            }
+            else if (this.screen.mode === 'demo' ||
+                (this.screen.mode === 'setup' && this.screen.settings.profiles.length > 0)) {
+                Button(this.screen.mode === 'demo' ? this.t('退出示例', 'Exit demo') : this.t('返回', 'Back'))
+                    .fontSize(14).height(44).backgroundColor($r('app.color.card')).fontColor($r('app.color.ink'))
+                    .onClick(() => { this.controller?.home(); });
+            }
+        }).width('100%').padding({ top: 6, bottom: 4 });
+    }
+    controls() {
+        if (this.screen.mode === 'demo') {
+            Button(this.screen.demoElevated ? this.t('恢复普通示例', 'Reset sample') :
+                this.t('模拟 CO₂ 偏高', 'Simulate high CO₂')).height(44).fontSize(14)
+                .fontColor($r('app.color.accent')).backgroundColor($r('app.color.wash'))
+                .onClick(() => { this.controller?.demo(!this.screen.demoElevated); });
+        }
+        else {
+            this.monitorControls();
+        }
+    }
+    monitorControls() {
+        Row({ space: 9 }).children(() => {
+            Button(this.screen.busy ? this.t('读取中', 'Reading') : this.t('刷新', 'Refresh'))
+                .height(44).fontSize(14).fontColor($r('app.color.ink')).backgroundColor($r('app.color.muted'))
+                .enabled(this.screen.settings.enabled && !this.screen.busy)
+                .onClick(() => { this.controller?.refresh(); });
+            Button(this.screen.settings.enabled ? this.t('暂停监测', 'Pause') : this.t('开始监测', 'Resume'))
+                .height(44).fontSize(14).fontColor(this.screen.settings.enabled ? $r('app.color.accent') : $r('app.color.on_primary'))
+                .backgroundColor(this.screen.settings.enabled ? $r('app.color.wash') : $r('app.color.primary'))
+                .onClick(() => { this.controller?.enable(!this.screen.settings.enabled); });
+        });
+    }
+    status() {
+        Column({ space: 12 }).children(() => {
+            Row({ space: 12 }).children(() => {
+                Column({ space: 6 }).children(() => {
+                    Row({ space: 8 }).children(() => {
+                        Text((0, presentation_1.deviceTitle)(this.screen, this.english)).fontSize(19).fontWeight(FontWeight.Medium)
+                            .fontColor($r('app.color.ink')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1);
+                        Text((0, presentation_1.sourceText)(this.screen, this.english)).fontSize(12).fontWeight(FontWeight.Medium)
+                            .fontColor(this.live() ? $r('app.color.accent') : $r('app.color.note'))
+                            .padding({ left: 8, right: 8, top: 4, bottom: 4 }).borderRadius(12)
+                            .backgroundColor(this.live() ? $r('app.color.wash') : $r('app.color.muted'));
+                    }).width('100%');
+                    Text((0, presentation_1.sampledText)(this.screen, this.english)).fontSize(13).fontColor($r('app.color.note'));
+                }).layoutWeight(1).alignItems(HorizontalAlign.Start);
+                if (this.windowWidth >= 530) {
+                    this.controls();
+                }
+            }).width('100%');
+            if (this.windowWidth < 530) {
+                this.controls();
+            }
+            if (this.screen.error.length > 0) {
+                Text((0, presentation_1.reason)(this.screen.error, this.english)).fontSize(14).lineHeight(20).fontColor($r('app.color.high'));
+            }
+            else if (this.screen.status === 'warming') {
+                Text(this.t('传感器正在准备，暂时没有有效读数。', 'Waiting for valid sensor readings.'))
+                    .fontSize(13).fontColor($r('app.color.note'));
+            }
+            if (this.screen.archiveError) {
+                Text(this.t('历史记录暂时不可用，请检查本机存储空间。', 'History unavailable. Check free space.'))
+                    .fontSize(13).fontColor($r('app.color.high'));
+            }
+        }).width('100%').alignItems(HorizontalAlign.Start).padding(this.spacious() ? 20 : 16)
+            .backgroundColor($r('app.color.card')).borderRadius(this.radius()).clip(true);
+    }
+    rooms() {
+        Scroll().children(() => {
+            Row({ space: 8 }).children(() => {
+                ForEach(this.screen.settings.profiles, (p) => {
+                    Button(p.name).fontSize(14).height(44).constraintSize({ maxWidth: 210 })
+                        .backgroundColor(this.screen.settings.selected === p.key ? $r('app.color.primary') : $r('app.color.card'))
+                        .fontColor(this.screen.settings.selected === p.key ? $r('app.color.on_primary') : $r('app.color.ink'))
+                        .onClick(() => { this.controller?.select(p.key); });
+                }, (p) => p.key + p.name);
+            });
+        }).scrollable(ScrollDirection.Horizontal).width('100%').align(Alignment.Start).scrollBar(BarState.Off);
+    }
+    grid() {
+        (0, MetricGrid_1.MetricGrid)({ radius: this.radius(), sample: this.screen.sample, selected: this.screen.metric, fresh: this.live(),
+            english: this.english, windowWidth: this.windowWidth, windowHeight: this.windowHeight, onPick: (index) => {
+                this.controller?.focus(index, this.screen.period);
+            } });
+    }
+    ranges() {
+        Row().children(() => {
+            ForEach([0, 1, 2, 3, 4], (i) => {
+                Button((0, presentation_1.periodText)(i, this.english), { type: ButtonType.Normal })
+                    .height(this.spacious() ? 34 : 30).layoutWeight(1).borderRadius(18)
+                    .fontSize(this.spacious() ? 16 : (this.windowWidth < 350 ? 11 : 13))
+                    .fontWeight(this.screen.period === i ? FontWeight.Medium : FontWeight.Regular)
+                    .padding({ left: 1, right: 1 }).fontColor($r('app.color.chart_ink'))
+                    .backgroundColor(this.screen.period === i ? $r('app.color.picker_active') : $r('app.color.picker'))
+                    .border({ width: 0.8, radius: 18,
+                    color: this.screen.period === i ? $r('app.color.picker_edge') : $r('app.color.picker') })
+                    .onClick(() => { this.controller?.focus(this.screen.metric, i); });
+            }, (i) => i.toString() + '-' + this.screen.period.toString() + '-' + this.english.toString() +
+                '-' + this.spacious().toString() + '-' + (this.windowWidth < 350).toString());
+        }).width('100%').padding(2).borderRadius(20).backgroundColor($r('app.color.picker'));
+    }
+    history() {
+        Column({ space: this.spacious() ? 14 : 11 }).children(() => {
+            Row({ space: 6 }).children(() => {
+                Column({ space: 3 }).children(() => {
+                    Row({ space: 6 }).children(() => {
+                        Text(this.selectedTitle()).fontSize(this.spacious() ? 21 : 16).fontWeight(FontWeight.Bold)
+                            .fontColor($r('app.color.chart_ink')).minFontSize(11).maxFontSize(this.spacious() ? 21 : 16)
+                            .maxLines(1).flexShrink(1);
+                        if (this.grade().tone !== 'none') {
+                            Text(this.english ? this.grade().en : this.grade().zh)
+                                .fontSize(this.spacious() ? 13 : 11).fontWeight(FontWeight.Medium)
+                                .minFontSize(9).maxFontSize(this.spacious() ? 13 : 11).maxLines(1)
+                                .padding({ left: 7, right: 7, top: 3, bottom: 3 }).borderRadius(14)
+                                .constraintSize({ maxWidth: '55%' })
+                                .fontColor(this.gradeColor(false)).backgroundColor(this.gradeColor(true));
+                        }
+                    }).width('100%');
+                    Text(this.sensorLine()).fontSize(this.spacious() ? 14 : 12).fontColor($r('app.color.note'))
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                }).alignItems(HorizontalAlign.Start).layoutWeight(1);
+                Text(this.titleValue()).fontSize(this.spacious() ? 29 : 21).fontWeight(FontWeight.Bold)
+                    .minFontSize(13).maxFontSize(this.spacious() ? 29 : 21).maxLines(1)
+                    .constraintSize({ maxWidth: '49%' }).textAlign(TextAlign.End)
+                    .fontColor(this.live() ? $r('app.color.chart_ink') : $r('app.color.note'));
+            }).width('100%').alignItems(VerticalAlign.Top);
+            this.ranges();
+            if (this.screen.loadingHistory && this.screen.trend.points.length === 0) {
+                Column().children(() => { LoadingProgress().width(28).height(28).color($r('app.color.accent')); })
+                    .height(this.spacious() ? 308 : 230).width('100%').justifyContent(FlexAlign.Center);
+            }
+            else {
+                (0, HistoryChart_1.HistoryChart)({ trend: this.screen.trend, metric: this.screen.metric, period: this.screen.period,
+                    tone: this.grade().tone, tall: this.windowWidth >= 600 && !(0, presentation_1.compactPanes)(this.windowWidth, this.windowHeight), english: this.english });
+            }
+        }).width('100%').padding(this.spacious() ? 22 : 16).borderRadius(this.radius()).clip(true)
+            .border({ width: 0.8, radius: this.radius(), color: $r('app.color.chart_edge') })
+            .backgroundColor($r('app.color.card')).alignItems(HorizontalAlign.Start);
+    }
+    dashboard() {
+        if (this.screen.mode === 'home' && this.screen.settings.profiles.length > 1) {
+            this.rooms();
+        }
+        this.status();
+        if (this.wide()) {
+            Row({ space: 18 }).children(() => {
+                Column().children(() => { this.grid(); }).layoutWeight(45);
+                Column().children(() => { this.history(); }).layoutWeight(55);
+            }).width('100%').alignItems(VerticalAlign.Top);
+        }
+        else {
+            this.grid();
+            this.history();
+        }
+        Text(this.screen.mode === 'demo' ? this.t('示例数据仅供体验，不会联网或写入历史。', 'Sample data is local and never saved.') : this.t('点选指标切换趋势。曲线仅显示已采集的数据，断开处表示缺少记录。', 'Select a metric to see its trend. Gaps mark missing samples.'))
+            .fontSize(12).fontColor($r('app.color.note')).lineHeight(18).width('100%');
+    }
+    build() {
+        Stack({ alignContent: Alignment.Top }).children(() => {
+            // Extend only the background. Keep scroll content and controls inside the system safe area.
+            Column().width('100%').height('100%').backgroundColor($r('app.color.page'))
+                .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END]);
+            Scroll(this.scroll).children(() => {
+                Column({ space: this.spacious() ? 18 : 14 }).children(() => {
+                    this.header();
+                    if (this.failed || (this.screen.mode === 'home' && !(0, air_1.active)(this.screen.settings) && this.screen.error.length > 0)) {
+                        Text((0, presentation_1.reason)('storage', this.english)).fontColor($r('app.color.high')).fontSize(15);
+                        Button(this.t('重试', 'Retry')).backgroundColor($r('app.color.primary')).fontColor($r('app.color.on_primary'))
+                            .onClick(() => { this.controller?.dispose(); this.controller = undefined; this.start(); });
+                    }
+                    else if (this.screen.mode === 'setup') {
+                        (0, DeviceSetup_1.DeviceSetup)({ radius: this.radius(), screen: this.screen, english: this.english, wide: this.wide(), controller: this.controller });
+                    }
+                    else if (this.screen.status === 'starting') {
+                        LoadingProgress().width(32).height(32).color($r('app.color.accent'));
+                    }
+                    else {
+                        this.dashboard();
+                    }
+                }).width('100%').constraintSize({ maxWidth: 1440 }).padding((0, presentation_1.pagePadding)(this.windowWidth))
+                    .alignItems(HorizontalAlign.Start);
+            }).width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.page'))
+                .scrollBar(BarState.Auto)
+                .onAreaChange((_oldArea, area) => {
+                const width = Number(area.width);
+                const height = Number(area.height);
+                if (width !== this.windowWidth || height !== this.windowHeight)
+                    this.physicalCorner = (0, Corners_1.screenCornerVp)();
+                if (width > 0 && Math.abs(this.windowWidth - width) >= 1)
+                    this.windowWidth = Math.floor(width);
+                if (height > 0 && Math.abs(this.windowHeight - height) >= 1)
+                    this.windowHeight = Math.floor(height);
+            });
+        }).width('100%').height('100%').padding(this.insets).backgroundColor($r('app.color.page'));
+    }
+}
+exports.Index = Index;
+
+},"platform/Corners":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.PageInsets = void 0;
+exports.screenCornerVp = screenCornerVp;
+exports.contentInsets = contentInsets;
+const _kit_ArkUI_1 = require("@kit.ArkUI");
+// The display reports physical pixels. ArkUI lengths use vp.
+function screenCornerVp() {
+    try {
+        const screen = _kit_ArkUI_1.display.getDefaultDisplaySync();
+        const density = screen.densityPixels;
+        if (!Number.isFinite(density) || density <= 0)
+            return 0;
+        for (const corner of screen.getRoundedCorner()) {
+            if (Number.isFinite(corner.radius) && corner.radius > 0)
+                return corner.radius / density;
+        }
+    }
+    catch (_) {
+        // External displays and some product configurations have no corner data.
+    }
+    return 0;
+}
+class PageInsets {
+    constructor() {
+        this.top = 0;
+        this.bottom = 0;
+        this.left = 0;
+        this.right = 0;
+    }
+}
+exports.PageInsets = PageInsets;
+// The window paints to the physical screen edge. Restrict only interactive content.
+function contentInsets(win) {
+    const insets = new PageInsets();
+    let ui;
+    try {
+        ui = win.getUIContext();
+    }
+    catch (_) {
+        return insets;
+    }
+    for (const type of [_kit_ArkUI_1.window.AvoidAreaType.TYPE_SYSTEM, _kit_ArkUI_1.window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+        _kit_ArkUI_1.window.AvoidAreaType.TYPE_CUTOUT]) {
+        try {
+            const area = win.getWindowAvoidArea(type);
+            insets.top = Math.max(insets.top, ui.px2vp(area.topRect.height));
+            insets.bottom = Math.max(insets.bottom, ui.px2vp(area.bottomRect.height));
+            insets.left = Math.max(insets.left, ui.px2vp(area.leftRect.width));
+            insets.right = Math.max(insets.right, ui.px2vp(area.rightRect.width));
+        }
+        catch (_) { /* A window may have no cutout or navigation indicator. */ }
+    }
+    return insets;
+}
+
+},"platform/Sampling":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Sampling = exports.AIR_WORK = void 0;
+const _kit_BackgroundTasksKit_1 = require("@kit.BackgroundTasksKit");
+const air_1 = require("../core/air");
+exports.AIR_WORK = 7101;
+class Sampling {
+    constructor() {
+        this.generation = 0;
+    }
+    async reconcile(settings) {
+        const generation = ++this.generation;
+        const p = (0, air_1.active)(settings);
+        const interval = settings.enabled && p?.endpoint && p.route !== 'cloud' ? settings.backgroundMinutes : 0;
+        // Short cycles use FormKit. Keep a Wi-Fi job as fallback, and split long cycles
+        // into daily opportunities; scheduledCard checks the persisted reading's age.
+        const cycle = interval ? Math.max(20, Math.min(1440, interval)) * 60000 : 0;
+        try {
+            const jobs = await _kit_BackgroundTasksKit_1.workScheduler.obtainAllWorks();
+            if (generation !== this.generation)
+                return true;
+            const previous = jobs.find(job => job.workId === exports.AIR_WORK);
+            if (previous) {
+                if (interval > 0 && previous.repeatCycleTime === cycle)
+                    return true;
+                _kit_BackgroundTasksKit_1.workScheduler.stopWork(previous, true);
+            }
+            if (interval > 0) {
+                const work = {
+                    workId: exports.AIR_WORK, bundleName: 'com.skylight.daikinair', abilityName: 'AirWorkAbility',
+                    networkType: _kit_BackgroundTasksKit_1.workScheduler.NetworkType.NETWORK_TYPE_WIFI,
+                    isRepeat: true, repeatCycleTime: cycle, isPersisted: true
+                };
+                _kit_BackgroundTasksKit_1.workScheduler.startWork(work);
+            }
+            return true;
+        }
+        catch (_) {
+            return false;
+        }
+    }
+}
+exports.Sampling = Sampling;
+
+},"components/DeviceSetup":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.DeviceSetup = void 0;
+const air_1 = require("../core/air");
+const controller_1 = require("../core/controller");
+const IntervalPicker_1 = require("./IntervalPicker");
+const presentation_1 = require("../core/presentation");
+class DeviceSetup {
+    constructor() {
+        this.radius = 22;
+        this.screen = new controller_1.Screen();
+        this.english = false;
+        this.wide = false;
+        this.foreground = true;
+        this.controller = undefined;
+        this.cloud = false;
+        this.us = false;
+        this.address = '';
+        this.alias = '';
+        this.user = '';
+        this.secret = '';
+        this.editing = '';
+        this.newName = '';
+        this.deleting = '';
+    }
+    t(zh, en) { return this.english ? en : zh; }
+    eraseDraft() {
+        this.secret = '';
+        this.user = '';
+        this.deleting = '';
+        this.editing = '';
+    }
+    visibilityChanged() {
+        if (!this.foreground)
+            this.eraseDraft();
+    }
+    aboutToDisappear() { this.eraseDraft(); }
+    route(p, route) {
+        if (route === 'cloud' && !this.screen.authenticated.includes(p.key)) {
+            this.eraseDraft();
+            this.cloud = true;
+            this.us = p.region === 'us';
+            this.alias = '';
+            this.controller?.clearDiscovery();
+        }
+        this.controller?.chooseRoute(p.key, route);
+    }
+    canSample() {
+        const p = (0, air_1.active)(this.screen.settings);
+        return !!p?.endpoint && p.route !== 'cloud';
+    }
+    connect() {
+        if (this.cloud) {
+            this.controller?.discover(this.us ? 'us' : 'cn', this.user, this.secret);
+            this.secret = '';
+        }
+        else {
+            this.controller?.connect(this.address, this.alias);
+        }
+    }
+    source(p) {
+        const lan = p.endpoint ? (0, air_1.shortAddress)(p.endpoint) : '';
+        const cloud = (p.region === 'us' ? 'IoTCloud US' : 'IoTCloud CN') +
+            (this.screen.authenticated.includes(p.key) ? '' : this.t(' · 待登录', ' · Sign in'));
+        return p.cloud ? (lan ? lan + '  /  ' + cloud : cloud) : lan;
+    }
+    linkLabel(item) {
+        for (const p of this.screen.settings.profiles) {
+            if (p.device === item.device)
+                return this.t('关联至 ', 'Link to ') + p.name;
+        }
+        return this.t('添加', 'Add');
+    }
+    title(text) {
+        Text(text).fontSize(18).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
+    }
+    note(text) {
+        Text(text).fontSize(13).lineHeight(20).fontColor($r('app.color.note')).width('100%');
+    }
+    action(text, fn, destructive = false) {
+        Button(text).fontSize(13).height(42).padding({ left: 12, right: 12 })
+            .backgroundColor(destructive ? $r('app.color.high_bg') : $r('app.color.muted'))
+            .fontColor(destructive ? $r('app.color.high') : $r('app.color.ink'))
+            .enabled(!this.screen.busy).onClick(fn);
+    }
+    tab(text, selected, fn) {
+        Button(text, { type: ButtonType.Normal }).height(44).borderRadius(14).fontSize(13)
+            .padding({ left: 2, right: 2 })
+            .fontColor(selected ? $r('app.color.on_primary') : $r('app.color.note'))
+            .backgroundColor(selected ? $r('app.color.primary') : $r('app.color.muted'))
+            .layoutWeight(1).enabled(!this.screen.busy).onClick(fn);
+    }
+    addDevice() {
+        Column({ space: 14 }).children(() => {
+            this.title(this.t('连接传感器', 'Connect a sensor'));
+            Row({ space: 6 }).children(() => {
+                this.tab(this.t('局域网', 'Local network'), !this.cloud, () => {
+                    this.eraseDraft();
+                    this.cloud = false;
+                    this.controller?.clearDiscovery();
+                });
+                this.tab('IoTCloud', this.cloud, () => {
+                    this.cloud = true;
+                    this.controller?.clearDiscovery();
+                });
+            }).width('100%');
+            TextInput({ placeholder: this.t('名称（可选），例如客厅', 'Room name (optional)'), text: this.alias })
+                .height(48).maxLength(32).fontSize(15).fontColor($r('app.color.ink')).backgroundColor($r('app.color.muted'))
+                .enabled(!this.screen.busy)
+                .onChange((v) => { this.alias = v; })
+                .accessibilityText(this.t('设备名称', 'Device name'));
+            if (!this.cloud) {
+                TextInput({ placeholder: this.t('传感器 IP，例如 192.168.1.20', 'Sensor IP, e.g. 192.168.1.20'), text: this.address })
+                    .height(48).fontSize(15).fontColor($r('app.color.ink')).backgroundColor($r('app.color.muted')).maxLength(48)
+                    .enabled(!this.screen.busy).enableAutoFill(false)
+                    .onChange((v) => { this.address = v; })
+                    .accessibilityText(this.t('局域网地址', 'Local address'));
+                this.note(this.t('在同一局域网内读取大金设备。支持私网 IPv4 和端口，默认使用 HTTP。请仅在可信网络使用。', 'Enter a private IPv4 address, optionally with a port. HTTP is the default. Use a trusted local network.'));
+            }
+            else {
+                Row({ space: 6 }).children(() => {
+                    this.tab(this.t('中国节点', 'China'), !this.us, () => {
+                        this.us = false;
+                        this.secret = '';
+                        this.controller?.clearDiscovery();
+                    });
+                    this.tab(this.t('美国节点', 'US'), this.us, () => {
+                        this.us = true;
+                        this.secret = '';
+                        this.controller?.clearDiscovery();
+                    });
+                }).width('100%');
+                TextInput({ placeholder: this.t('MQTT 用户名', 'MQTT username'), text: this.user })
+                    .height(48).fontSize(15).fontColor($r('app.color.ink')).backgroundColor($r('app.color.muted'))
+                    .enableAutoFill(false).enabled(!this.screen.busy).maxLength(128).copyOption(CopyOptions.None)
+                    .onChange((v) => {
+                    this.user = v;
+                    if (this.screen.devices.length > 0)
+                        this.controller?.clearDiscovery();
+                });
+                TextInput({ placeholder: this.t('MQTT 密码', 'MQTT password'), text: this.secret })
+                    .height(48).type(InputType.Password).fontSize(15).fontColor($r('app.color.ink'))
+                    .backgroundColor($r('app.color.muted')).maxLength(512).enableAutoFill(false).copyOption(CopyOptions.None)
+                    .enabled(!this.screen.busy)
+                    .onChange((v) => {
+                    this.secret = v;
+                    if (v.length > 0 && this.screen.devices.length > 0)
+                        this.controller?.clearDiscovery();
+                });
+                this.note(this.t('使用设备所在节点的 MQTT 凭据。密码只用于当前会话，应用进程结束后需重新登录。', 'Use the MQTT login for your region. Credentials stay in memory until sign-out or process exit.'));
+            }
+            Button(this.screen.busy ? this.t('处理中…', 'Working…') :
+                (this.cloud ? this.t('发现设备', 'Find devices') : this.t('连接并读取', 'Connect')))
+                .height(48).width('100%').fontSize(16).fontColor($r('app.color.on_primary')).backgroundColor($r('app.color.primary'))
+                .enabled(!this.screen.busy && (this.cloud ? this.user.trim().length > 0 && this.secret.length > 0 :
+                this.address.trim().length > 0)).onClick(() => this.connect());
+            if (this.cloud && this.screen.devices.length > 0) {
+                ForEach(this.screen.devices, (item) => {
+                    Column({ space: 6 }).children(() => {
+                        Text(item.name + ' · ' + item.device.slice(-6).toUpperCase()).fontSize(14)
+                            .fontColor($r('app.color.ink')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+                        Button(this.linkLabel(item)).fontSize(14).height(44).width('100%')
+                            .backgroundColor($r('app.color.wash')).fontColor($r('app.color.accent')).enabled(!this.screen.busy)
+                            .onClick(() => { this.controller?.link(item.device, this.alias); });
+                    }).alignItems(HorizontalAlign.Start).width('100%');
+                }, (item) => item.device);
+            }
+            if (this.screen.error.length > 0) {
+                Text((0, presentation_1.reason)(this.screen.error, this.english)).fontColor($r('app.color.high')).fontSize(14).lineHeight(21);
+            }
+            if (this.screen.busy) {
+                Button(this.t('取消', 'Cancel')).fontSize(14).height(44).width('100%')
+                    .backgroundColor($r('app.color.muted')).fontColor($r('app.color.ink'))
+                    .onClick(() => { this.controller?.setup(); });
+            }
+        }).padding(20).borderRadius(this.radius).clip(true).width('100%').backgroundColor($r('app.color.card'))
+            .alignItems(HorizontalAlign.Start);
+    }
+    deviceRow(p) {
+        Column({ space: 10 }).children(() => {
+            Button({ type: ButtonType.Normal }).children(() => {
+                Row({ space: 8 }).children(() => {
+                    Column({ space: 4 }).children(() => {
+                        Text(p.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+                            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+                        Text(this.source(p)).fontSize(12).fontColor($r('app.color.note')).maxLines(3);
+                    }).layoutWeight(1).alignItems(HorizontalAlign.Start);
+                    Text(p.key === this.screen.settings.selected ? this.t('当前', 'Current') : this.t('查看', 'Open'))
+                        .fontSize(13).fontColor($r('app.color.accent'));
+                }).width('100%');
+            }).padding(0).width('100%').borderRadius(14).clip(true).backgroundColor($r('app.color.card')).constraintSize({ minHeight: 48 })
+                .enabled(!this.screen.busy).onClick(() => { this.controller?.select(p.key); });
+            if (p.endpoint && p.cloud) {
+                this.note(this.t('读取来源 · 自动会优先尝试局域网', 'Reading source · Auto tries LAN first'));
+                Row({ space: 6 }).children(() => {
+                    this.tab(this.t('自动', 'Auto'), p.route === 'auto', () => this.route(p, 'auto'));
+                    this.tab(this.t('局域网', 'LAN'), p.route === 'lan', () => this.route(p, 'lan'));
+                    this.tab('IoTCloud', p.route === 'cloud', () => this.route(p, 'cloud'));
+                }).width('100%');
+            }
+            else {
+                this.note(p.cloud ? this.t('在上方添加同一设备的局域网地址即可切换。', 'Add its LAN address to enable switching.') :
+                    this.t('用 IoTCloud 发现并关联同一台设备后即可切换。', 'Link this sensor through IoTCloud to enable switching.'));
+            }
+            if (this.editing === p.key) {
+                TextInput({ text: this.newName, placeholder: this.t('设备名称', 'Device name') })
+                    .maxLength(32).height(44).fontSize(15).fontColor($r('app.color.ink')).backgroundColor($r('app.color.muted'))
+                    .onChange((v) => { this.newName = v; });
+                Row({ space: 8 }).children(() => {
+                    this.action(this.t('取消', 'Cancel'), () => { this.editing = ''; });
+                    this.action(this.t('保存', 'Save'), () => {
+                        if (this.newName.trim().length > 0) {
+                            this.controller?.rename(p.key, this.newName);
+                            this.editing = '';
+                        }
+                    });
+                });
+            }
+            else if (this.deleting === p.key) {
+                this.note(this.t('移除这台设备也会删除它在本机的历史记录。', 'This also deletes local history for this sensor.'));
+                Row({ space: 8 }).children(() => {
+                    this.action(this.t('取消', 'Cancel'), () => { this.deleting = ''; });
+                    this.action(this.t('确认移除', 'Delete'), () => {
+                        this.controller?.remove(p.key);
+                        this.deleting = '';
+                    }, true);
+                });
+            }
+            else {
+                Flex({ wrap: FlexWrap.Wrap }).children(() => {
+                    this.action(this.t('改名', 'Rename'), () => {
+                        this.editing = p.key;
+                        this.newName = p.name;
+                        this.deleting = '';
+                    });
+                    if (p.cloud && this.screen.authenticated.includes(p.key)) {
+                        this.action(this.t('退出云端', 'Sign out'), () => { this.controller?.logout(p.key); });
+                    }
+                    this.action(this.t('移除', 'Remove'), () => { this.deleting = p.key; this.editing = ''; }, true);
+                }).width('100%');
+            }
+        }).width('100%').alignItems(HorizontalAlign.Start);
+    }
+    preferences() {
+        Column({ space: 16 }).children(() => {
+            if (this.screen.settings.profiles.length > 0) {
+                this.title(this.t('我的设备', 'My sensors'));
+                ForEach(this.screen.settings.profiles, (item) => {
+                    this.deviceRow(item);
+                    Divider().color($r('app.color.line'));
+                }, (item) => item.key + '-' + this.screen.revision.toString());
+            }
+            else {
+                this.title(this.t('第一次使用', 'Welcome'));
+                this.note(this.t('连接传感器后，可查看六项读数和本机历史趋势。关联两种连接后，可在我的设备切换来源。', 'Connect a sensor to see six readings and local history. Switch paired sources in My sensors.'));
+                Button(this.t('体验示例', 'Explore sample data')).height(46).width('100%')
+                    .fontColor($r('app.color.accent')).backgroundColor($r('app.color.wash'))
+                    .enabled(!this.screen.busy).onClick(() => { this.controller?.demo(); });
+                Divider().color($r('app.color.line'));
+            }
+            if (this.screen.settings.profiles.length > 0) {
+                Button(this.t('预览告警与趋势', 'Preview alerts and trends')).height(40).width('100%')
+                    .fontColor($r('app.color.accent')).backgroundColor($r('app.color.wash'))
+                    .enabled(!this.screen.busy).onClick(() => { this.controller?.demo(true); });
+            }
+            (0, IntervalPicker_1.IntervalPicker)({ seconds: this.screen.settings.interval, unit: this.screen.settings.foregroundUnit,
+                busy: this.screen.busy, english: this.english, onSet: (seconds, unit) => {
+                    const s = this.screen.settings;
+                    this.controller?.configure(seconds, s.widgetPoll, s.backgroundMinutes, unit, s.backgroundUnit);
+                } });
+            Divider().color($r('app.color.line'));
+            (0, IntervalPicker_1.IntervalPicker)({ seconds: this.screen.settings.backgroundMinutes * 60, unit: this.screen.settings.backgroundUnit,
+                busy: this.screen.busy, english: this.english, isBackground: true, onSet: (seconds, unit) => {
+                    const s = this.screen.settings;
+                    this.controller?.configure(s.interval, s.widgetPoll, seconds / 60, s.foregroundUnit, unit);
+                } });
+            if (!this.canSample()) {
+                this.note(this.t('后台采集需要已配对的局域网设备，来源请选择局域网或自动。', 'Background sampling requires a paired local sensor in LAN or Auto mode.'));
+            }
+            else if (!this.screen.settings.enabled) {
+                this.note(this.t('监测已暂停，恢复后生效。', 'Monitoring is paused. Resume to start sampling.'));
+            }
+            else {
+                if (this.screen.schedulingFailed) {
+                    this.note(this.t('后台任务注册失败，请重新打开应用重试。', 'Could not schedule sampling. Reopen the app to retry.'));
+                }
+                if ((0, air_1.shortBackground)(this.screen.settings.backgroundMinutes)) {
+                    if (this.screen.quickCard) {
+                        this.note(this.t('已向桌面卡片申请短间隔刷新。系统会限制每日次数，休眠或卡片不可见时可能延迟。', 'Short updates requested through the widget. Daily limits, sleep and widget visibility can delay samples.'));
+                    }
+                    else {
+                        this.note(this.t('少于 20 分钟需要桌面卡片。请添加 Skylight · 空气 卡片后重新打开应用。未注册卡片时，仅尝试 20 分钟后台任务。', 'Under 20 min requires a Skylight Air home widget. Add one and reopen the app. Otherwise only a 20 min fallback is requested.'));
+                    }
+                }
+                else {
+                    this.note(this.t('后台任务由系统调度，可能延后。采集成功会同步历史和桌面卡片，暂停监测会停止采集。', 'System scheduling can delay samples. Readings sync to history and widgets. Pausing stops sampling.'));
+                }
+            }
+            if (!(0, air_1.shortBackground)(this.screen.settings.backgroundMinutes)) {
+                Row({ space: 10 }).children(() => {
+                    Text(this.t('桌面卡片额外读取', 'Extra widget refresh')).fontSize(16)
+                        .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1);
+                    Toggle({ type: ToggleType.Switch, isOn: this.screen.settings.widgetPoll })
+                        .selectedColor($r('app.color.primary')).enabled(!this.screen.busy)
+                        .accessibilityText(this.t('允许桌面卡片通过局域网刷新', 'Allow local widget refresh'))
+                        .onChange((value) => { this.controller?.configure(this.screen.settings.interval, value); });
+                }).width('100%');
+                this.note(this.t('开启后，卡片在系统刷新时还可单独读取局域网设备。关闭后只显示最近采集的读数。', 'Allow additional local reads on system widget updates. Otherwise the widget mirrors the latest sample.'));
+            }
+        }).width('100%').padding(20).alignItems(HorizontalAlign.Start).borderRadius(this.radius).clip(true).backgroundColor($r('app.color.card'));
+    }
+    build() {
+        Column({ space: 16 }).children(() => {
+            if (this.wide) {
+                Row({ space: 18 }).children(() => {
+                    Column().children(() => { this.addDevice(); }).layoutWeight(1);
+                    Column().children(() => { this.preferences(); }).layoutWeight(1);
+                }).width('100%').alignItems(VerticalAlign.Top);
+            }
+            else {
+                this.addDevice();
+                this.preferences();
+            }
+        }).width('100%');
+    }
+}
+exports.DeviceSetup = DeviceSetup;
+
+},"components/IntervalPicker":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.IntervalPicker = void 0;
+const air_1 = require("../core/air");
+const presentation_1 = require("../core/presentation");
+class IntervalPicker {
+    constructor() {
+        this.seconds = 30;
+        this.unit = 0;
+        this.isBackground = false;
+        this.busy = false;
+        this.english = false;
+        this.editing = false;
+        this.amount = '';
+        this.draftUnit = 1;
+        this.onSet = () => { };
+    }
+    t(zh, en) { return this.english ? en : zh; }
+    preset(i) {
+        return this.isBackground ? air_1.BACKGROUND_MINUTES[i] * 60 : air_1.INTERVALS[i];
+    }
+    choose(seconds, unit) {
+        if (this.busy)
+            return;
+        this.editing = false;
+        if (this.seconds !== seconds || this.unit !== unit)
+            this.onSet(seconds, unit);
+    }
+    edit() {
+        const initial = this.seconds || 300;
+        this.draftUnit = this.unit || (0, air_1.bestUnit)(initial);
+        this.amount = (initial / this.draftUnit).toString();
+        this.editing = true;
+    }
+    parsed() { return (0, air_1.customSeconds)(this.amount, this.draftUnit, this.isBackground); }
+    submit() {
+        const value = this.parsed();
+        if (value > 0)
+            this.choose(value, this.draftUnit);
+    }
+    option(title, selected, action) {
+        Button(title, { type: ButtonType.Normal }).height(40).layoutWeight(1)
+            .fontSize(14).padding({ left: 3, right: 3 }).borderRadius(13)
+            .fontColor(selected() ? $r('app.color.on_primary') : $r('app.color.ink'))
+            .backgroundColor(selected() ? $r('app.color.primary') : $r('app.color.muted'))
+            .enabled(!this.busy).onClick(action);
+    }
+    item(i) {
+        this.option((0, presentation_1.intervalText)(this.preset(i), this.english, this.isBackground ? 60 : 0), () => !this.editing && !this.unit && this.seconds === this.preset(i), () => this.choose(this.preset(i), 0));
+    }
+    editor() {
+        Column({ space: 9 }).children(() => {
+            TextInput({ text: this.amount, placeholder: this.t('输入正整数', 'Positive integer') })
+                .type(InputType.Number).maxLength(7).height(44).fontSize(18)
+                .fontColor($r('app.color.ink')).backgroundColor($r('app.color.muted')).borderRadius(13)
+                .accessibilityText(this.isBackground ? this.t('自定义后台间隔', 'Background interval') :
+                this.t('自定义前台间隔', 'Foreground interval'))
+                .enabled(!this.busy).onChange((text) => { this.amount = text; }).onSubmit(() => this.submit());
+            Row({ space: 5 }).children(() => {
+                if (!this.isBackground) {
+                    this.option((0, presentation_1.unitText)(1, this.english), () => this.draftUnit === 1, () => { this.draftUnit = 1; });
+                }
+                this.option((0, presentation_1.unitText)(60, this.english), () => this.draftUnit === 60, () => { this.draftUnit = 60; });
+                this.option((0, presentation_1.unitText)(3600, this.english), () => this.draftUnit === 3600, () => { this.draftUnit = 3600; });
+                this.option((0, presentation_1.unitText)(86400, this.english), () => this.draftUnit === 86400, () => { this.draftUnit = 86400; });
+            }).width('100%');
+            Text(this.isBackground ? this.t('请输入 5 分钟至 30 天之间的整数间隔。', 'Whole units, from 5 min to 30 days.') :
+                this.t('请输入 1 秒至 30 天之间的整数间隔。', 'Whole units, from 1 second to 30 days.'))
+                .fontSize(12).fontColor(this.parsed() > 0 ? $r('app.color.note') : $r('app.color.high')).width('100%');
+            Row({ space: 6 }).children(() => {
+                this.option(this.t('取消', 'Cancel'), () => false, () => { this.editing = false; });
+                Button(this.t('应用', 'Apply'), { type: ButtonType.Normal }).height(40).layoutWeight(1)
+                    .fontSize(14).borderRadius(13).backgroundColor($r('app.color.primary')).fontColor($r('app.color.on_primary'))
+                    .enabled(this.parsed() > 0 && !this.busy).onClick(() => this.submit());
+            }).width('100%');
+        }).width('100%').padding({ top: 5 });
+    }
+    build() {
+        Column({ space: 7 }).children(() => {
+            Row({ space: 8 }).children(() => {
+                Text(this.isBackground ? this.t('后台采集 · 局域网', 'Background · LAN') :
+                    this.t('前台刷新间隔', 'Refresh while open'))
+                    .fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink')).layoutWeight(1);
+                Text((0, presentation_1.intervalText)(this.seconds, this.english, this.unit || (this.isBackground ? 60 : 0)))
+                    .fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.accent'))
+                    .maxLines(1).minFontSize(11).maxFontSize(14).constraintSize({ maxWidth: '45%' });
+            }).width('100%').margin({ bottom: 3 });
+            Row({ space: 6 }).children(() => {
+                this.item(0);
+                this.item(1);
+                this.item(2);
+            }).width('100%');
+            Row({ space: 6 }).children(() => {
+                this.item(3);
+                this.item(4);
+                this.option(this.t('自定义', 'Custom'), () => this.editing || this.unit > 0, () => this.edit());
+            }).width('100%');
+            if (this.editing) {
+                this.editor();
+            }
+            else if (this.isBackground && this.seconds > 0) {
+                Button(this.t('关闭后台采集', 'Turn off background sampling'), { type: ButtonType.Normal })
+                    .height(38).width('100%').fontSize(14).borderRadius(13).backgroundColor($r('app.color.card'))
+                    .fontColor($r('app.color.accent')).enabled(!this.busy).onClick(() => this.choose(0, 0));
+            }
+        }).width('100%');
+    }
+}
+exports.IntervalPicker = IntervalPicker;
+
+},"components/MetricGrid":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.MetricGrid = void 0;
+const air_1 = require("../core/air");
+const presentation_1 = require("../core/presentation");
+class MetricGrid {
+    constructor() {
+        this.radius = 22;
+        this.sample = new air_1.Sample();
+        this.selected = 2;
+        this.fresh = false;
+        this.english = false;
+        this.windowWidth = 360;
+        this.windowHeight = 0;
+        this.onPick = () => { };
+        this.foreground = true;
+        this.expanding = false;
+        this.glowing = false;
+        this.visible = false;
+        this.running = 0;
+    }
+    warns(index) {
+        const tone = this.grade(index).tone;
+        return tone === 'watch' || tone === 'high';
+    }
+    syncMotion() {
+        let mask = 0;
+        if (this.foreground && this.visible && this.fresh) {
+            for (let i = 0; i < air_1.METRICS.length; i++) {
+                if (this.warns(i))
+                    mask |= 1 << i;
+            }
+        }
+        // A reading change within the same band must not restart a pulse. A new warning
+        // creates an overlay and needs the same animation as the other active overlays.
+        if (mask === this.running)
+            return;
+        const ui = this.getUIContext();
+        if (this.running) {
+            ui.animateTo({ duration: 0 }, () => { this.expanding = false; this.glowing = false; });
+        }
+        this.running = mask;
+        if (!mask)
+            return;
+        ui.animateTo({ duration: 1650, curve: Curve.EaseOut, iterations: -1 }, () => { this.expanding = true; });
+        ui.animateTo({ duration: 1650, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate }, () => { this.glowing = true; });
+    }
+    aboutToDisappear() {
+        this.visible = false;
+        this.syncMotion();
+    }
+    grade(index) {
+        return (0, air_1.band)(index, this.fresh ? this.sample.values[index] : null);
+    }
+    badge(index) {
+        if (!this.fresh)
+            return '';
+        const b = this.grade(index);
+        return this.english ? b.en : b.zh;
+    }
+    value(index) { return (0, air_1.displayValue)(index, this.sample.values[index]); }
+    caption(index) { return (0, air_1.label)(index, this.english); }
+    big() { return this.windowWidth >= 920 && !(0, presentation_1.compactPanes)(this.windowWidth, this.windowHeight); }
+    compact() { return this.windowWidth < 395 || (this.windowWidth < 820 && (0, presentation_1.compactPanes)(this.windowWidth, this.windowHeight)); }
+    ink(tone) {
+        if (tone === 'high')
+            return $r('app.color.high');
+        if (tone === 'watch')
+            return $r('app.color.watch');
+        if (tone === 'good')
+            return $r('app.color.good');
+        return $r('app.color.note');
+    }
+    shade(tone) {
+        if (tone === 'high')
+            return $r('app.color.high_bg');
+        if (tone === 'watch')
+            return $r('app.color.watch_bg');
+        if (tone === 'good')
+            return $r('app.color.good_bg');
+        return $r('app.color.muted');
+    }
+    strip(index, segment) {
+        if (!this.fresh || this.sample.values[index] === null)
+            return $r('app.color.line');
+        const tone = air_1.METRICS[index].bands[segment].tone;
+        if (tone === 'watch')
+            return $r('app.color.bar_watch');
+        return tone === 'high' ? $r('app.color.bar_high') : $r('app.color.bar_good');
+    }
+    span(index, n) {
+        const m = air_1.METRICS[index];
+        const previous = n === 0 ? 0 : m.bands[n - 1].max;
+        return Math.max(0.01, (Math.min(m.scale, m.bands[n].max) - previous) / m.scale);
+    }
+    metricScale(index) {
+        Stack({ alignContent: Alignment.Start }).children(() => {
+            Row({ space: 3 }).children(() => {
+                ForEach(air_1.METRICS[index].bands, (item, n) => {
+                    if (n === 0 || air_1.METRICS[index].bands[n - 1].max < air_1.METRICS[index].scale) {
+                        Row().layoutWeight(this.span(index, n)).height(5).borderRadius(3).backgroundColor(this.strip(index, n));
+                    }
+                }, (item, n) => index.toString() + '-' + n.toString());
+            }).width('100%');
+            if (this.fresh && this.sample.values[index] !== null) {
+                Row().width(4).height(13).borderRadius(2).backgroundColor($r('app.color.ink'))
+                    .position({ x: ((0, air_1.fraction)(index, this.sample.values[index]) * 98 + 1).toString() + '%', y: 0 }).translate({ x: -2 });
+            }
+        }).height(13).width('100%');
+    }
+    tile(index) {
+        Button({ type: ButtonType.Normal, stateEffect: true }).children(() => {
+            Column({ space: this.big() ? 13 : 7 }).children(() => {
+                Row({ space: 4 }).children(() => {
+                    Text(this.caption(index)).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'))
+                        .maxLines(1).minFontSize(11).maxFontSize(14).layoutWeight(1);
+                    if (this.fresh) {
+                        Stack().children(() => {
+                            if (this.warns(index)) {
+                                Text(this.badge(index)).fontSize(11).fontWeight(FontWeight.Medium)
+                                    .fontColor('#00000000').maxLines(1).minFontSize(9).maxFontSize(11)
+                                    .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                                    .border({ width: 1, radius: 20, color: this.ink(this.grade(index).tone) }).borderRadius(20)
+                                    .scale({ x: this.expanding ? 1 + 8 / (12 + this.badge(index).length * (this.english ? 6 : 11)) : 1,
+                                    y: this.expanding ? 1.4 : 1 }).opacity(this.expanding ? 0 : 0.48).accessibilityLevel('no');
+                            }
+                            Text(this.badge(index)).fontSize(11).fontWeight(FontWeight.Medium)
+                                .fontColor(this.ink(this.grade(index).tone)).maxLines(1).minFontSize(9).maxFontSize(11)
+                                .padding({ left: 6, right: 6, top: 3, bottom: 3 }).borderRadius(20)
+                                .backgroundColor(this.shade(this.grade(index).tone));
+                        }).constraintSize({ maxWidth: '54%' });
+                    }
+                }).width('100%');
+                Row({ space: 5 }).children(() => {
+                    Stack({ alignContent: Alignment.Start }).children(() => {
+                        if (this.warns(index)) {
+                            Text(this.value(index)).fontSize(this.big() ? 34 : 28).fontWeight(FontWeight.Medium)
+                                .fontColor('#FFE482').textShadow({ radius: 3.5, color: '#FFE482', offsetX: 0, offsetY: 0 })
+                                .minFontSize(14).maxFontSize(this.big() ? 34 : 28).maxLines(1).width('100%')
+                                .opacity(this.glowing ? 0.64 : 0.14).accessibilityLevel('no');
+                        }
+                        Text(this.value(index)).fontSize(this.big() ? 34 : 28).fontWeight(FontWeight.Medium)
+                            .fontColor(this.fresh ? $r('app.color.ink') : $r('app.color.note'))
+                            .minFontSize(14).maxFontSize(this.big() ? 34 : 28).maxLines(1).width('100%');
+                    }).layoutWeight(1);
+                    Text(air_1.METRICS[index].unit).fontSize(12).fontColor($r('app.color.note')).margin({ bottom: 4 });
+                }).width('100%').alignItems(VerticalAlign.Bottom);
+                this.metricScale(index);
+            }).width('100%').padding(this.big() ? 16 : (this.compact() ? 10 : 14)).alignItems(HorizontalAlign.Start);
+        }).layoutWeight(1).height(this.big() ? 145 : (this.compact() ? 108 : 119)).padding(0)
+            .backgroundColor(this.selected === index ? $r('app.color.wash') : $r('app.color.card'))
+            .border({ width: 1.5, radius: this.radius, color: this.selected === index ? $r('app.color.accent') : $r('app.color.card') })
+            .borderRadius(this.radius).clip(true)
+            .accessibilityText(this.caption(index) + ' ' + this.value(index) + ' ' + air_1.METRICS[index].unit + ' ' +
+            this.badge(index) + (this.selected === index ? (this.english ? ', selected' : '，已选择') : ''))
+            .onClick(() => this.onPick(index));
+    }
+    build() {
+        Column({ space: this.big() ? 14 : 10 }).children(() => {
+            if ((0, presentation_1.columns)(this.windowWidth, this.windowHeight) === 3) {
+                Row({ space: 10 }).children(() => {
+                    this.tile(0);
+                    this.tile(1);
+                    this.tile(2);
+                }).width('100%');
+                Row({ space: 10 }).children(() => {
+                    this.tile(3);
+                    this.tile(4);
+                    this.tile(5);
+                }).width('100%');
+            }
+            else if ((0, presentation_1.columns)(this.windowWidth, this.windowHeight) === 2) {
+                Row({ space: 12 }).children(() => {
+                    this.tile(0);
+                    this.tile(1);
+                }).width('100%');
+                Row({ space: 12 }).children(() => {
+                    this.tile(2);
+                    this.tile(3);
+                }).width('100%');
+                Row({ space: 12 }).children(() => {
+                    this.tile(4);
+                    this.tile(5);
+                }).width('100%');
+            }
+            else {
+                ForEach([0, 1, 2, 3, 4, 5], (i) => {
+                    Row().children(() => { this.tile(i); }).width('100%');
+                }, (i) => i.toString());
+            }
+        }).width('100%').onVisibleAreaChange([0], (visible) => {
+            this.visible = visible;
+            this.syncMotion();
+        });
+    }
+}
+exports.MetricGrid = MetricGrid;
+
+},"components/HistoryChart":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.HistoryChart = void 0;
+const air_1 = require("../core/air");
+const history_1 = require("../core/history");
+const presentation_1 = require("../core/presentation");
+class HistoryChart {
+    constructor() {
+        this.trend = new history_1.Trend();
+        this.metric = 2;
+        this.period = 0;
+        this.tone = 'good';
+        this.tall = false;
+        this.english = false;
+        this.dark = false;
+        this.foreground = true;
+        this.cursor = -1;
+        this.ctx = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+        this.front = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+        this.chartScale = undefined;
+        this.ready = false;
+        this.overlayReady = false;
+        this.pending = -1;
+        this.release = -1;
+        this.focusTime = 0;
+    }
+    aboutToDisappear() {
+        this.ready = false;
+        this.overlayReady = false;
+        clearTimeout(this.pending);
+        clearTimeout(this.release);
+    }
+    changed() {
+        if (this.cursor >= 0 && this.trend.points.length) {
+            this.cursor = (0, history_1.pointAt)(this.trend, (this.focusTime - this.trend.start) / Math.max(1, this.trend.end - this.trend.start));
+        }
+        else
+            this.cursor = -1;
+        this.redraw();
+    }
+    dismiss() {
+        clearTimeout(this.release);
+        this.cursor = -1;
+        this.focusTime = 0;
+        this.redraw();
+    }
+    linger() {
+        clearTimeout(this.release);
+        this.release = setTimeout(() => this.dismiss(), 1800);
+    }
+    redraw() {
+        if (!this.ready)
+            return;
+        clearTimeout(this.pending);
+        this.pending = setTimeout(() => {
+            if (this.ready)
+                this.paint();
+        }, 0);
+    }
+    pick(x) {
+        clearTimeout(this.release);
+        if (!this.ready || !this.trend.points.length || !Number.isFinite(x))
+            return;
+        if (!this.chartScale)
+            this.paint();
+        const scale = this.chartScale;
+        if (!scale)
+            return;
+        const next = (0, history_1.pointAt)(this.trend, scale.ratio(x));
+        if (this.cursor === next || next < 0)
+            return;
+        this.cursor = next;
+        this.focusTime = this.mid(this.trend.points[next]);
+        this.paintSelection(scale);
+    }
+    mid(p) { return (p.first + p.last) / 2; }
+    selected() {
+        return this.cursor >= 0 && this.cursor < this.trend.points.length ? this.cursor : this.trend.points.length - 1;
+    }
+    format(value) {
+        return (0, air_1.displayValue)(this.metric, value) + ' ' + air_1.METRICS[this.metric].unit;
+    }
+    timeText() {
+        const point = this.trend.points[this.selected()];
+        if (!point)
+            return '';
+        const at = this.mid(point);
+        return (this.period >= 3 ? new Date(at).getFullYear().toString() + '/' : '') + (0, air_1.stamp)(at);
+    }
+    detail() {
+        const p = this.trend.points[this.selected()];
+        if (!p)
+            return '';
+        return (this.english ? 'L ' : '低 ') + (0, air_1.displayValue)(this.metric, p.min) +
+            (this.english ? ' · H ' : ' · 高 ') + (0, air_1.displayValue)(this.metric, p.max) + ' · ' +
+            p.count + (this.english ? '×' : '次');
+    }
+    accessible() {
+        const p = this.trend.points[this.selected()];
+        return p ? this.format(p.value) + ' ' + this.timeText() + ' ' + this.detail() : '';
+    }
+    paint() {
+        const ctx = this.ctx;
+        const width = ctx.width;
+        const height = ctx.height;
+        const t = this.trend;
+        ctx.clearRect(0, 0, width, height);
+        if (this.overlayReady)
+            this.front.clearRect(0, 0, this.front.width, this.front.height);
+        this.chartScale = undefined;
+        if (width < 100 || height < 70 || t.points.length === 0)
+            return;
+        const scale = new presentation_1.Scale(t, width, height, this.metric);
+        this.chartScale = scale;
+        this.axes(scale);
+        const rgb = (0, presentation_1.chartRGB)(this.tone, this.dark);
+        const fill = ctx.createLinearGradient(0, scale.top, 0, scale.bottom);
+        fill.addColorStop(0, 'rgba(' + rgb + ',0.34)');
+        fill.addColorStop(0.62, 'rgba(' + rgb + ',0.11)');
+        fill.addColorStop(1, 'rgba(' + rgb + ',0)');
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = width >= 420 ? 2.65 : 2.25;
+        ctx.strokeStyle = 'rgb(' + rgb + ')';
+        let start = 0;
+        while (start < t.points.length) {
+            let stop = start;
+            while (stop + 1 < t.points.length && (0, history_1.connected)(t.points[stop], t.points[stop + 1], t.step))
+                stop++;
+            if (stop === start) {
+                const p = t.points[start];
+                this.dot(ctx, scale.x(this.mid(p)), scale.y(p.value), 2.6, 'rgb(' + rgb + ')');
+            }
+            else {
+                this.segment(scale, start, stop, fill);
+            }
+            start = stop + 1;
+        }
+        this.paintSelection(scale);
+    }
+    // ArkUI canvas geometry uses vp, while a font expressed in px uses physical pixels.
+    // Keep the label and the surrounding bubble on the same logical size at every density.
+    pixels(size) {
+        return Math.round(this.getUIContext().vp2px(size));
+    }
+    font(size, bold = false) {
+        return (bold ? 'bold ' : '') + this.pixels(size).toString() + 'px sans-serif';
+    }
+    axes(scale) {
+        const ctx = this.ctx;
+        const wide = ctx.width >= 420;
+        ctx.font = this.font(wide ? 15 : 12);
+        ctx.fillStyle = this.dark ? '#B9C3C6' : '#727678';
+        ctx.strokeStyle = this.dark ? 'rgba(255,255,255,0.15)' : 'rgba(24,29,27,0.12)';
+        ctx.lineWidth = 0.75;
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        const lo = Math.ceil(scale.low / scale.tick);
+        const hi = Math.floor(scale.high / scale.tick);
+        for (let i = 0; i <= Math.min(12, hi - lo); i++) {
+            const value = (lo + i) * scale.tick;
+            ctx.fillText(value.toFixed(scale.tick < 1 ? 1 : 0), scale.right + 11, scale.y(value));
+        }
+        ctx.textAlign = 'center';
+        ctx.setLineDash([3, 4]);
+        let lastRight = -1;
+        for (const at of scale.times()) {
+            const x = scale.x(at);
+            ctx.beginPath();
+            ctx.moveTo(x, scale.top);
+            ctx.lineTo(x, scale.bottom);
+            ctx.stroke();
+            const label = scale.axisTime(at);
+            const half = label.length * (wide ? 4.6 : 3.7);
+            const center = Math.min(ctx.width - half, Math.max(half, x));
+            if (center - half > lastRight) {
+                ctx.fillText(label, center, scale.bottom + 13);
+                lastRight = center + half + 6;
+            }
+        }
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(0, scale.bottom);
+        ctx.lineTo(ctx.width, scale.bottom);
+        ctx.stroke();
+    }
+    segment(scale, start, end, fill) {
+        const ctx = this.ctx;
+        const p = this.trend.points;
+        const firstX = scale.x(this.mid(p[start]));
+        let x = firstX;
+        let y = scale.y(p[start].value);
+        let previous = 0;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        for (let i = start + 1; i <= end; i++) {
+            const nextX = scale.x(this.mid(p[i]));
+            const nextY = scale.y(p[i].value);
+            const dx = Math.max(0.0001, nextX - x);
+            const slope = (nextY - y) / dx;
+            const before = i === start + 1 ? slope : (0, presentation_1.tangent)(previous, slope);
+            const after = i === end ? slope : (0, presentation_1.tangent)(slope, (scale.y(p[i + 1].value) - nextY) /
+                Math.max(0.0001, scale.x(this.mid(p[i + 1])) - nextX));
+            ctx.bezierCurveTo(x + dx / 3, y + before * dx / 3, nextX - dx / 3, nextY - after * dx / 3, nextX, nextY);
+            previous = slope;
+            x = nextX;
+            y = nextY;
+        }
+        ctx.stroke();
+        ctx.lineTo(x, scale.bottom);
+        ctx.lineTo(firstX, scale.bottom);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+    }
+    dot(ctx, x, y, r, color) {
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = color;
+        ctx.fill();
+    }
+    // Keep the plotted history on its own canvas. Scrubbing repaints just the rule, ring and callout.
+    paintSelection(scale) {
+        if (!this.overlayReady)
+            return;
+        const ctx = this.front;
+        ctx.clearRect(0, 0, ctx.width, ctx.height);
+        const point = this.trend.points[this.selected()];
+        if (!point)
+            return;
+        const rgb = (0, presentation_1.chartRGB)(this.tone, this.dark);
+        const x = scale.x(this.mid(point));
+        const y = scale.y(point.value);
+        if (this.cursor >= 0) {
+            ctx.strokeStyle = 'rgba(' + rgb + ',0.48)';
+            ctx.lineWidth = 1.3;
+            ctx.setLineDash([3, 3]);
+            ctx.beginPath();
+            ctx.moveTo(x, scale.top);
+            ctx.lineTo(x, scale.bottom);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+        this.dot(ctx, x, y, 8.5, 'rgba(' + rgb + ',0.24)');
+        this.dot(ctx, x, y, 5, 'rgb(' + rgb + ')');
+        this.dot(ctx, x, y, 2.65, this.dark ? '#192329' : '#F6F7F6');
+        if (this.cursor >= 0)
+            this.callout(x, y, point);
+    }
+    callout(x, y, p) {
+        const ctx = this.front;
+        const wide = ctx.width >= 420;
+        const details = p.count > 1;
+        const b = new presentation_1.Bubble(ctx.width, ctx.height, x, y, details);
+        const r = wide ? 13 : 11;
+        const right = b.x + b.w;
+        const bottom = b.y + b.h;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(b.x + r, b.y);
+        ctx.lineTo(right - r, b.y);
+        ctx.quadraticCurveTo(right, b.y, right, b.y + r);
+        ctx.lineTo(right, bottom - r);
+        ctx.quadraticCurveTo(right, bottom, right - r, bottom);
+        ctx.lineTo(b.x + r, bottom);
+        ctx.quadraticCurveTo(b.x, bottom, b.x, bottom - r);
+        ctx.lineTo(b.x, b.y + r);
+        ctx.quadraticCurveTo(b.x, b.y, b.x + r, b.y);
+        ctx.closePath();
+        ctx.shadowColor = 'rgba(0,0,0,0.18)';
+        ctx.shadowBlur = 12;
+        ctx.shadowOffsetY = 3;
+        ctx.fillStyle = this.dark ? 'rgba(43,52,57,0.98)' : 'rgba(247,248,247,0.97)';
+        ctx.fill();
+        ctx.shadowColor = 'rgba(0,0,0,0)';
+        ctx.strokeStyle = this.dark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.11)';
+        ctx.lineWidth = 0.75;
+        ctx.stroke();
+        const left = b.x + (wide ? 15 : 12);
+        const first = b.y + (wide ? 24 : 20);
+        this.dot(ctx, left + 3.5, first, wide ? 4 : 3.5, 'rgb(' + (0, presentation_1.chartRGB)((0, air_1.band)(this.metric, p.value).tone, this.dark) + ')');
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.font = this.font(wide ? 22 : 18, true);
+        ctx.fillStyle = this.dark ? '#F4F8F8' : '#232625';
+        ctx.fillText(this.format(p.value), left + 14, first, b.w - 38);
+        ctx.font = this.font(wide ? 17 : 14);
+        ctx.fillStyle = this.dark ? '#D3DEDE' : '#505657';
+        ctx.fillText(this.timeText(), left, first + (wide ? 27 : 22), b.w - 24);
+        if (details) {
+            ctx.font = this.font(wide ? 15 : 12);
+            ctx.fillText(this.detail(), left, first + (wide ? 50 : 41), b.w - 24);
+        }
+        ctx.restore();
+    }
+    stat(index) {
+        Column({ space: 4 }).children(() => {
+            Text(index === 0 ? (this.english ? 'Low' : '最低') : index === 1 ?
+                (this.english ? 'Average' : '平均') : (this.english ? 'High' : '最高')).fontSize(this.tall ? 14 : 12).fontColor($r('app.color.note')).maxLines(1);
+            Text(this.format(index === 0 ? this.trend.min : index === 1 ? this.trend.avg : this.trend.max))
+                .fontSize(this.tall ? 18 : 14).fontWeight(FontWeight.Bold)
+                .minFontSize(9).maxFontSize(this.tall ? 18 : 14).maxLines(1).fontColor($r('app.color.ink'));
+        }).layoutWeight(1).alignItems(HorizontalAlign.Start);
+    }
+    build() {
+        Column({ space: this.tall ? 16 : 12 }).children(() => {
+            if (this.trend.points.length > 0) {
+                Stack().children(() => {
+                    Canvas(this.ctx).width('100%').height(this.tall ? 246 : 182)
+                        .onReady(() => { this.ready = true; this.redraw(); }).onAreaChange(() => this.redraw())
+                        .onTouch((event) => {
+                        if (event.touches.length && (event.type === TouchType.Down || event.type === TouchType.Move)) {
+                            this.pick(event.touches[0].x);
+                        }
+                        else if (event.type === TouchType.Up)
+                            this.linger();
+                        else if (event.type === TouchType.Cancel)
+                            this.dismiss();
+                    })
+                        .onMouse((event) => {
+                        if (event.action === MouseAction.Move)
+                            this.pick(event.x);
+                    })
+                        .onHover((hover) => { if (!hover)
+                        this.dismiss(); })
+                        .accessibilityText(this.accessible());
+                    Canvas(this.front).width('100%').height(this.tall ? 246 : 182)
+                        .hitTestBehavior(HitTestMode.None).accessibilityLevel('no')
+                        .onReady(() => { this.overlayReady = true; this.redraw(); }).onAreaChange(() => this.redraw());
+                }).width('100%');
+                Row({ space: 4 }).children(() => {
+                    this.stat(0);
+                    this.stat(1);
+                    this.stat(2);
+                }).width('100%');
+            }
+            else {
+                Column({ space: 10 }).children(() => {
+                    Text(this.english ? 'No samples yet' : '暂无采样记录').fontSize(16)
+                        .fontWeight(FontWeight.Medium).fontColor($r('app.color.ink'));
+                    Text(this.english ? 'A chart appears after the first valid reading.' : '收到第一条有效读数后，这里会显示趋势。')
+                        .fontSize(13).fontColor($r('app.color.note')).textAlign(TextAlign.Center);
+                }).width('100%').height(this.tall ? 308 : 230).justifyContent(FlexAlign.Center);
+            }
+        }).width('100%');
+    }
+}
+exports.HistoryChart = HistoryChart;
+
+},"widget/AirCard":function anonymous(exports,require,$r,ForEach,AppStorage,LocalStorage,Scroller,postCardAction,CanvasRenderingContext2D,RenderingContextSettings,ImageFit,FontWeight,HorizontalAlign,VerticalAlign,FlexAlign,Alignment,TextOverflow,ScrollDirection,TextAlign,BarState,ButtonType,FlexWrap,ToggleType,InputType,CopyOptions,TouchType,MouseAction,HitTestMode,SafeAreaType,SafeAreaEdge,Curve,PlayMode,Row,Column,Scroll,Stack,Button,Text,TextInput,Image,Canvas,Toggle,Divider,Flex,LoadingProgress,Circle,Blank
+) {
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.AirCard = void 0;
+const airCardStorage = new LocalStorage();
+class AirCard {
+    constructor() {
+        this.corner = 28;
+        this.wide = false;
+        this.title = '';
+        this.sampled = '';
+        this.paused = false;
+        this.offline = false;
+        this.pm25 = '—';
+        this.pm10 = '—';
+        this.co2 = '—';
+        this.temperature = '—';
+        this.humidity = '—';
+        this.tvoc = '—';
+    }
+    cell(caption, value, unit) {
+        Column({ space: 1 }).children(() => {
+            Text(caption).fontSize(10).fontColor($r('app.color.note')).maxLines(1);
+            Text(value + (value === '—' ? '' : unit))
+                .fontSize(16).minFontSize(10).maxFontSize(16).maxLines(1).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.ink'));
+        }).layoutWeight(1).alignItems(HorizontalAlign.Start);
+    }
+    build() {
+        Column().children(() => {
+            Row({ space: 6 }).children(() => {
+                Row().width(7).height(7).borderRadius(4).backgroundColor(this.paused || this.offline || !this.sampled.length ?
+                    $r('app.color.note') : $r('app.color.accent'));
+                Text(this.title.length > 0 ? this.title : $r('app.string.form_name')).fontSize(12).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.accent')).layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+            }).width('100%');
+            if (this.sampled.length > 0) {
+                Row({ space: 6 }).children(() => {
+                    this.cell('CO₂', this.co2, ' ppm');
+                    this.cell('PM2.5', this.pm25, ' µg/m³');
+                    if (this.wide) {
+                        this.cell('PM10', this.pm10, ' µg/m³');
+                    }
+                }).width('100%').layoutWeight(1);
+                Row({ space: 6 }).children(() => {
+                    this.cell($r('app.string.form_t'), this.temperature, '°C');
+                    this.cell($r('app.string.form_h'), this.humidity, '%');
+                    if (this.wide) {
+                        this.cell('TVOC', this.tvoc, ' ppb');
+                    }
+                }).width('100%').layoutWeight(1);
+            }
+            else {
+                Text(this.title.length > 0 ? $r('app.string.form_no_data') : $r('app.string.form_open'))
+                    .layoutWeight(1).fontSize(13).fontColor($r('app.color.note')).maxLines(2);
+            }
+            if (this.sampled.length > 0) {
+                Row({ space: 4 }).children(() => {
+                    if (this.wide || this.paused || this.offline) {
+                        Text(this.paused ? $r('app.string.form_paused') :
+                            (this.offline ? $r('app.string.form_offline') : $r('app.string.form_last')))
+                            .maxLines(1).fontSize(10).minFontSize(9).maxFontSize(10)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1).fontColor($r('app.color.note'));
+                    }
+                    Text(this.sampled).maxLines(1).fontSize(10).fontColor($r('app.color.note'));
+                }).width('100%');
+            }
+        }).width('100%').height('100%').padding(14).alignItems(HorizontalAlign.Start)
+            .backgroundColor($r('app.color.card')).borderRadius(this.corner)
+            .onClick(() => {
+            postCardAction(this, { action: 'router', abilityName: 'EntryAbility' });
+        });
+    }
+}
+exports.AirCard = AirCard;
+
+}};
+const compile=id=>views[id]; const overrides={"platform/Network":{},"platform/Database":{},"platform/Cards":{}};
+const modules={network:{}};const core=name=>modules[name];
+(function(exports,require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Sample = exports.Settings = exports.Profile = exports.MAX_SECONDS = exports.UNITS = exports.BACKGROUND_MINUTES = exports.DEVICES_MAX = exports.STEPS = exports.WINDOWS = exports.ALL_TIME = exports.BUCKET = exports.DAY = exports.INTERVALS = exports.METRICS = exports.Metric = exports.Band = exports.AirError = void 0;
+exports.errorKey = errorKey;
+exports.validSeconds = validSeconds;
+exports.customSeconds = customSeconds;
+exports.savedUnit = savedUnit;
+exports.bestUnit = bestUnit;
+exports.shortBackground = shortBackground;
+exports.hasData = hasData;
+exports.label = label;
+exports.displayValue = displayValue;
+exports.band = band;
+exports.fraction = fraction;
+exports.compactId = compactId;
+exports.nameFor = nameFor;
+exports.endpoint = endpoint;
+exports.shortAddress = shortAddress;
+exports.active = active;
+exports.cardMinutes = cardMinutes;
+exports.sameDevice = sameDevice;
+exports.loadSettings = loadSettings;
+exports.copySettings = copySettings;
+exports.loadSample = loadSample;
+exports.stamp = stamp;
+exports.dateLabel = dateLabel;
+class AirError extends Error {
+    constructor(key) {
+        super(key);
+        this.name = 'AirError';
+        this.key = key;
+    }
+}
+exports.AirError = AirError;
+function errorKey(error) {
+    return error instanceof AirError ? error.key : 'offline';
+}
+class Band {
+    constructor(max, zh, en, tone) {
+        this.max = max;
+        this.zh = zh;
+        this.en = en;
+        this.tone = tone;
+    }
+}
+exports.Band = Band;
+class Metric {
+    constructor(id, zh, en, unit, decimals, scale, bands) {
+        this.id = id;
+        this.zh = zh;
+        this.en = en;
+        this.unit = unit;
+        this.decimals = decimals;
+        this.scale = scale;
+        this.bands = bands;
+    }
+}
+exports.Metric = Metric;
+const beyond = Number.POSITIVE_INFINITY;
+function particles(a, b, c, d, e) {
+    return [new Band(a, '优', 'Great', 'good'), new Band(b, '良', 'Good', 'good'),
+        new Band(c, '轻度', 'Light', 'watch'), new Band(d, '中度', 'Moderate', 'watch'),
+        new Band(e, '重度', 'Heavy', 'high'), new Band(beyond, '严重', 'Severe', 'high')];
+}
+// Keep the Mac dashboard order and inclusive upper bounds. These are display bands, not a daily AQI.
+exports.METRICS = [
+    new Metric('pm25', 'PM2.5', 'PM2.5', 'µg/m³', 0, 250, particles(35, 60, 115, 150, 250)),
+    new Metric('pm10', 'PM10', 'PM10', 'µg/m³', 0, 420, particles(50, 120, 250, 350, 420)),
+    new Metric('co2', 'CO₂', 'CO₂', 'ppm', 0, 2500, [new Band(1000, '舒适', 'Good', 'good'),
+        new Band(1500, '偏高', 'Elevated', 'watch'), new Band(beyond, '建议通风', 'Ventilate', 'high')]),
+    new Metric('temperature', '温度', 'Temp', '°C', 1, 40, [new Band(18, '偏凉', 'Cool', 'watch'),
+        new Band(26, '舒适', 'Good', 'good'), new Band(beyond, '偏热', 'Warm', 'watch')]),
+    new Metric('humidity', '湿度', 'Humidity', '%', 1, 100, [new Band(40, '偏干', 'Dry', 'watch'),
+        new Band(60, '舒适', 'Good', 'good'), new Band(beyond, '偏湿', 'Humid', 'watch')]),
+    new Metric('tvoc', 'TVOC', 'TVOC', 'ppb', 0, 1000, [new Band(300, '参考内', 'Normal', 'good'),
+        new Band(beyond, '建议通风', 'Ventilate', 'watch')])
+];
+exports.INTERVALS = [5, 15, 30, 60, 300];
+exports.DAY = 86400000;
+exports.BUCKET = 300000;
+exports.ALL_TIME = 4;
+// The fifth duration is used only by the offline tour; a live all-time chart fits its actual samples.
+exports.WINDOWS = [exports.DAY, 7 * exports.DAY, 30 * exports.DAY, 182 * exports.DAY, 365 * exports.DAY];
+exports.STEPS = [exports.BUCKET, 6 * exports.BUCKET, 24 * exports.BUCKET, exports.DAY / 2, exports.DAY];
+exports.DEVICES_MAX = 12;
+exports.BACKGROUND_MINUTES = [5, 10, 20, 30, 60];
+exports.UNITS = [1, 60, 3600, 86400];
+exports.MAX_SECONDS = 30 * 86400;
+function validSeconds(seconds, background) {
+    return Number.isSafeInteger(seconds) && seconds <= exports.MAX_SECONDS &&
+        (background ? seconds >= 300 && seconds % 60 === 0 : seconds >= 1);
+}
+function customSeconds(raw, unit, background) {
+    if (!exports.UNITS.includes(unit) || (background && unit === 1) || !/^\d{1,7}$/.test(raw.trim()))
+        return 0;
+    const seconds = Number(raw) * unit;
+    return validSeconds(seconds, background) ? seconds : 0;
+}
+// Zero marks a preset. Preserve a user's choice of units even when 60 s equals a 1 min preset.
+function savedUnit(seconds, raw, background) {
+    if (!validSeconds(seconds, background))
+        return 0;
+    if (typeof raw === 'number' && exports.UNITS.includes(raw) && (!background || raw >= 60) && seconds % raw === 0)
+        return raw;
+    if (background ? exports.BACKGROUND_MINUTES.includes(seconds / 60) : exports.INTERVALS.includes(seconds))
+        return 0;
+    return bestUnit(seconds);
+}
+function bestUnit(seconds) {
+    if (seconds > 0 && seconds % 86400 === 0)
+        return 86400;
+    if (seconds > 0 && seconds % 3600 === 0)
+        return 3600;
+    return seconds > 0 && seconds % 60 === 0 ? 60 : 1;
+}
+function shortBackground(minutes) {
+    return minutes >= 5 && minutes < 20;
+}
+class Profile {
+    constructor() {
+        this.route = 'auto';
+        this.key = '';
+        this.name = '';
+        this.endpoint = '';
+        this.device = '';
+        this.region = 'cn';
+        this.cloud = false;
+        this.wire = 'json';
+    }
+}
+exports.Profile = Profile;
+class Settings {
+    constructor() {
+        this.profiles = [];
+        this.selected = '';
+        this.enabled = true;
+        this.backgroundMinutes = 0;
+        this.widgetPoll = false;
+        this.interval = 30;
+        this.foregroundUnit = 0;
+        this.backgroundUnit = 0;
+        this.revision = 0;
+    }
+}
+exports.Settings = Settings;
+class Sample {
+    constructor() {
+        this.at = 0;
+        this.source = 'lan';
+        this.device = '';
+        this.values = [null, null, null, null, null, null];
+        this.name = '';
+    }
+}
+exports.Sample = Sample;
+function hasData(sample) {
+    return sample.values.some(v => typeof v === 'number' && Number.isFinite(v));
+}
+function label(index, en) {
+    return en ? exports.METRICS[index].en : exports.METRICS[index].zh;
+}
+function displayValue(index, value) {
+    return value === null || !Number.isFinite(value) ? '—' : value.toFixed(exports.METRICS[index].decimals);
+}
+function band(index, value) {
+    const fallback = new Band(0, '等待数据', 'No data', 'none');
+    if (value === null || !Number.isFinite(value))
+        return fallback;
+    return exports.METRICS[index].bands.find(b => value <= b.max) ?? fallback;
+}
+function fraction(index, value) {
+    return value === null ? 0 : Math.min(1, Math.max(0, value / exports.METRICS[index].scale));
+}
+function compactId(raw) {
+    if (typeof raw !== 'string' || !/^(?:[a-fA-F0-9]{12}|(?:[a-fA-F0-9]{2}[:-]){5}[a-fA-F0-9]{2})$/.test(raw))
+        return '';
+    return raw.replace(/[:-]/g, '').toLowerCase();
+}
+function nameFor(text) {
+    return typeof text === 'string' ? Array.from(text.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, '').trim()).slice(0, 32).join('') : '';
+}
+// Numeric private addresses only: no DNS, paths, credentials, proxy, loopback or public hosts.
+function endpoint(raw) {
+    const parts = /^(?:(https?):\/\/)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::([1-9]\d{0,4}))?\/?$/i.exec(raw.trim());
+    if (!parts)
+        throw new AirError('address');
+    const bytes = parts.slice(2, 6).map(Number);
+    if (bytes.some((n, i) => n > 255 || String(n) !== parts[i + 2]) ||
+        !(bytes[0] === 10 || (bytes[0] === 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+            (bytes[0] === 192 && bytes[1] === 168)) || Number(parts[6]) > 65535)
+        throw new AirError('address');
+    return (parts[1] || 'http').toLowerCase() + '://' + bytes.join('.') + (parts[6] ? ':' + parts[6] : '');
+}
+function shortAddress(value) {
+    return value.replace(/^http:\/\//, '');
+}
+function active(s) {
+    return s.profiles.find(p => p.key === s.selected);
+}
+function cardMinutes(s) {
+    const p = active(s);
+    return s.enabled && p?.endpoint && p.route !== 'cloud' && shortBackground(s.backgroundMinutes) ?
+        s.backgroundMinutes : 0;
+}
+function sameDevice(p, s) {
+    return p.device === '' || p.device === s.device;
+}
+function object(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw new AirError('invalid');
+    return raw;
+}
+// Whitelisting also prevents adding session credentials to persistent state by accident.
+function loadSettings(raw) {
+    if (!raw)
+        return new Settings();
+    const data = object(JSON.parse(raw));
+    const s = new Settings();
+    s.enabled = data.enabled === true;
+    if (typeof data.backgroundMinutes === 'number' && validSeconds(data.backgroundMinutes * 60, true)) {
+        s.backgroundMinutes = data.backgroundMinutes;
+    }
+    s.widgetPoll = data.widgetPoll === true;
+    if (typeof data.interval === 'number' && validSeconds(data.interval, false)) {
+        s.interval = data.interval;
+        s.foregroundUnit = savedUnit(s.interval, data.foregroundUnit, false);
+    }
+    s.backgroundUnit = savedUnit(s.backgroundMinutes * 60, data.backgroundUnit, true);
+    s.revision = Number.isSafeInteger(data.revision) && Number(data.revision) >= 0 ? Number(data.revision) : 0;
+    if (!Array.isArray(data.profiles) || data.profiles.length > exports.DEVICES_MAX)
+        throw new AirError('storage');
+    for (const rawProfile of data.profiles) {
+        const item = object(rawProfile);
+        const p = new Profile();
+        if (typeof item.key !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(item.key) ||
+            s.profiles.some(q => q.key === item.key))
+            throw new AirError('storage');
+        p.key = item.key;
+        p.name = nameFor(item.name) || 'DAIKIN';
+        p.endpoint = typeof item.endpoint === 'string' && item.endpoint ? endpoint(item.endpoint) : '';
+        p.device = compactId(item.device);
+        if (item.device && !p.device)
+            throw new AirError('storage');
+        p.region = item.region === 'us' ? 'us' : 'cn';
+        p.cloud = item.cloud === true && !!p.device;
+        if (item.route === 'lan' || item.route === 'cloud')
+            p.route = item.route;
+        p.wire = item.wire === 'msgpack' ? 'msgpack' : 'json';
+        if (!p.endpoint && !p.cloud)
+            throw new AirError('storage');
+        s.profiles.push(p);
+    }
+    s.selected = s.profiles.find(p => p.key === data.selected)?.key || s.profiles[0]?.key || '';
+    return s;
+}
+function copySettings(settings) {
+    return loadSettings(JSON.stringify(settings));
+}
+function loadSample(raw) {
+    if (!raw)
+        return new Sample();
+    const data = object(JSON.parse(raw));
+    const sample = new Sample();
+    if (!Array.isArray(data.values) || data.values.length !== exports.METRICS.length ||
+        typeof data.at !== 'number' || !Number.isSafeInteger(data.at) || data.at <= 0)
+        throw new AirError('storage');
+    sample.at = data.at;
+    sample.source = data.source === 'cloud' ? 'cloud' : 'lan';
+    sample.device = compactId(data.device);
+    sample.values = data.values.map(v => typeof v === 'number' && Number.isFinite(v) ? v : null);
+    return sample;
+}
+function pad(n) { return n < 10 ? '0' + n : String(n); }
+function stamp(at, withDate = true, seconds = false) {
+    if (!at)
+        return '—';
+    const d = new Date(at);
+    return (withDate ? pad(d.getMonth() + 1) + '/' + pad(d.getDate()) + ' ' : '') +
+        pad(d.getHours()) + ':' + pad(d.getMinutes()) + (seconds ? ':' + pad(d.getSeconds()) : '');
+}
+function dateLabel(at, period) {
+    const t = stamp(at);
+    return period === 0 ? t.slice(6) : t.slice(0, 5);
+}
+
+})(modules.air={},p=>core(p.slice(2)));
+(function(exports,require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Trend = exports.Point = exports.Statement = void 0;
+exports.pointAt = pointAt;
+exports.connected = connected;
+const air_1 = require("./air");
+class Statement {
+    constructor(sql, params = []) { this.sql = sql; this.params = params; }
+}
+exports.Statement = Statement;
+class Point {
+    constructor(first, last, mean, low, high, count) {
+        this.first = first;
+        this.last = last;
+        this.value = mean;
+        this.min = low;
+        this.max = high;
+        this.count = count;
+    }
+}
+exports.Point = Point;
+class Trend {
+    constructor(points = [], now = Date.now(), windowIndex = 0) {
+        this.points = [];
+        this.start = 0;
+        this.end = 0;
+        this.min = 0;
+        this.max = 0;
+        this.avg = 0;
+        this.count = 0;
+        this.step = air_1.BUCKET;
+        this.points = points;
+        this.start = now - air_1.WINDOWS[windowIndex];
+        this.end = now;
+        this.step = air_1.STEPS[windowIndex];
+        if (!points.length)
+            return;
+        if (windowIndex === air_1.ALL_TIME) {
+            const first = points[0].first;
+            const last = points[points.length - 1].last;
+            const margin = last === first ? 1800000 : Math.max(1000, (last - first) * 0.03);
+            this.start = first - margin;
+            this.end = last + margin;
+        }
+        this.min = points[0].min;
+        this.max = points[0].max;
+        let sum = 0;
+        for (const p of points) {
+            this.min = Math.min(this.min, p.min);
+            this.max = Math.max(this.max, p.max);
+            this.count += p.count;
+            sum += p.value * p.count;
+        }
+        this.avg = sum / this.count;
+    }
+}
+exports.Trend = Trend;
+function pointAt(trend, ratio) {
+    const time = trend.start + Math.max(0, Math.min(1, ratio)) * (trend.end - trend.start);
+    let closest = -1, dist = Infinity;
+    trend.points.forEach((point, i) => {
+        const delta = Math.abs(time - (point.first + point.last) / 2);
+        if (delta < dist) {
+            closest = i;
+            dist = delta;
+        }
+    });
+    return closest;
+}
+function connected(prev, next, step = air_1.BUCKET) {
+    // At each resolution avoid bridging missing buckets. Allow a little network and timer jitter.
+    const delta = next.first - prev.last;
+    return delta >= 0 && delta <= step + 30000;
+}
+
+})(modules.history={},p=>core(p.slice(2)));
+(function(exports,require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.example = example;
+exports.exampleTrend = exampleTrend;
+const air_1 = require("./air");
+const history_1 = require("./history");
+// Opt-in UI tour only. Never routed through Sources, Archive or the service card.
+function example(now, elevated = false) {
+    const sample = new air_1.Sample();
+    sample.name = 'Skylight · 空气';
+    sample.at = now;
+    sample.values = elevated ? [12, 18, 1682, 23.6, 52.8, 406] : [12, 18, 682, 23.6, 52.8, 146];
+    return sample;
+}
+function exampleTrend(metric, period, now, elevated = false) {
+    const step = air_1.STEPS[period];
+    const count = air_1.WINDOWS[period] / step;
+    const samples = [];
+    const value = example(now).values[metric] ?? 0;
+    const increase = (example(now, elevated).values[metric] ?? value) - value;
+    const amplitude = [6, 8, 246, 1.9, 6.2, 82][metric];
+    const phase = metric * 0.89 + period * 0.37;
+    let seed = 1337 + metric + period;
+    const wave = (v) => Math.sin(v * 12 + phase) * 0.44 +
+        Math.sin(v * 25 + phase) * 0.18 + Math.sin(v * 63) * 0.07 +
+        0.97 * Math.exp(-Math.pow((v - 0.56) / 0.09, 2));
+    for (let i = 0; i < count; i++) {
+        const t = now - (count - 1 - i) * step, r = i / (count - 1);
+        seed = seed * 16807 % 2147483647;
+        const y = value + amplitude * (wave(r) - wave(1) + (seed / 2147483647 - 0.5) * 0.14 * (1 - r)) +
+            increase * Math.exp(-Math.pow((now - t) / 14400000, 2));
+        samples.push(new history_1.Point(t - step + 30000, t, y, y - amplitude * 0.04, y + amplitude * 0.04, step / 30000));
+    }
+    return new history_1.Trend(samples, now, period);
+}
+
+})(modules.demo={},p=>core(p.slice(2)));
+(function(exports,require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Screen = void 0;
+const air_1 = require("./air");
+const history_1 = require("./history");
+class Screen {
+    constructor() {
+        this.settings = new air_1.Settings();
+        this.sample = new air_1.Sample();
+        this.trend = new history_1.Trend();
+        this.mode = 'home';
+        this.demoElevated = false;
+        this.status = 'starting';
+        this.busy = false;
+        this.loadingHistory = false;
+        this.error = '';
+        this.schedulingFailed = false;
+        this.quickCard = false;
+        this.archiveError = false;
+        this.metric = 2;
+        this.period = 0;
+        this.devices = [];
+        this.authenticated = [];
+        this.revision = 0;
+    }
+}
+exports.Screen = Screen;
+
+})(modules.controller={},p=>core(p.slice(2)));
+(function(exports,require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.Bubble = exports.Scale = void 0;
+exports.reason = reason;
+exports.unitText = unitText;
+exports.intervalText = intervalText;
+exports.periodText = periodText;
+exports.appTitle = appTitle;
+exports.deviceTitle = deviceTitle;
+exports.sourceText = sourceText;
+exports.sampledText = sampledText;
+exports.twoPanes = twoPanes;
+exports.compactPanes = compactPanes;
+exports.columns = columns;
+exports.pagePadding = pagePadding;
+exports.chartRGB = chartRGB;
+exports.tangent = tangent;
+exports.cardRadius = cardRadius;
+const air_1 = require("./air");
+const messages = {
+    address: ['请输入局域网 IPv4 地址，可带端口，例如 192.168.1.20。', 'Enter a private IPv4 address, optionally with a port.'],
+    offline: ['连接中断。请检查传感器电源和网络。', 'Offline. Check sensor power and network.'],
+    timeout: ['读取超时，请检查网络后重试。', 'Timed out. Check the connection and try again.'],
+    invalid: ['未收到有效的传感器响应，请检查地址和固件版本。', 'Unexpected response. Check the address and firmware.'],
+    credentials: ['请检查节点、MQTT 用户名与密码。', 'Check your region, MQTT username and password.'],
+    denied: ['该账号无权订阅设备，请检查云端授权。', 'This account cannot subscribe. Check device access.'],
+    noDevices: ['这个节点没有发现大金设备，请检查设备是否已接入该账号。', 'No Daikin sensor found. Check your account and region.'],
+    changed: ['设备标识不匹配，已停止写入。请检查 IP 或重新添加设备。', 'Sensor identity changed. Check the IP or pair again.'],
+    cancelled: ['已取消', 'Cancelled'],
+    storage: ['无法读写本机数据，请检查剩余空间后重试。', 'Local storage unavailable. Check free space and retry.'],
+    empty: ['设备尚未返回读数。', 'Waiting for the sensor.'],
+    relogin: ['云端会话已结束，请在设备设置里重新登录。', 'Sign in to IoTCloud again in device settings.'],
+    limit: ['已达到设备数量上限，请先移除不用的设备。', 'Device limit reached. Remove an unused sensor first.'],
+    redirect: ['局域网地址发生跳转，已拒绝访问。', 'Redirect blocked. Use a direct sensor address.'],
+    auth: ['这台设备要求网页认证。请改用 IoTCloud。', 'This sensor requires HTTP credentials. Try IoTCloud.']
+};
+function reason(key, english) {
+    return (messages[key] || messages.offline)[english ? 1 : 0];
+}
+function unitText(unit, en) {
+    if (unit === 86400)
+        return en ? 'd' : '天';
+    if (unit === 3600)
+        return en ? 'hr' : '小时';
+    if (unit === 60)
+        return en ? 'min' : '分钟';
+    return en ? 'sec' : '秒';
+}
+function intervalText(seconds, en, unit = 0) {
+    if (!seconds)
+        return en ? 'Off' : '关闭';
+    const u = unit || (0, air_1.bestUnit)(seconds);
+    return (seconds / u).toString() + ' ' + unitText(u, en);
+}
+function periodText(index, en) {
+    return (en ? ['24h', '7d', '30d', '6 mo', 'All'] : ['24h', '7天', '30天', '6个月', '全部'])[index];
+}
+function appTitle(en) {
+    return en ? 'Skylight Air' : 'Skylight · 空气';
+}
+function deviceTitle(s, en) {
+    if (s.mode === 'demo')
+        return en ? 'Living room' : '客厅';
+    return (0, air_1.active)(s.settings)?.name || appTitle(en);
+}
+function sourceText(s, en) {
+    if (s.mode === 'demo')
+        return en ? 'Sample data' : '示例数据';
+    if (s.status === 'paused')
+        return en ? 'Paused' : '已暂停';
+    if (s.status === 'offline')
+        return en ? 'Offline' : '离线';
+    if (s.status === 'warming')
+        return en ? 'Warming up' : '等待读数';
+    if (s.status === 'cached')
+        return en ? 'Last reading' : '上次读数';
+    if (s.status !== 'live')
+        return en ? 'Connecting' : '连接中';
+    return s.sample.source === 'lan' ? (en ? 'LAN' : '局域网') : 'IoTCloud';
+}
+function sampledText(s, en) {
+    if (!s.sample.at)
+        return en ? 'No samples' : '尚未采样';
+    if (s.mode === 'demo')
+        return en ? 'Offline preview' : '离线体验';
+    const live = s.status === 'live';
+    return (live ? (en ? 'Updated ' : '更新于 ') : (en ? 'Last response ' : '上次响应 ')) +
+        (0, air_1.stamp)(s.sample.at, !live, live);
+}
+function twoPanes(width, height) {
+    // A landscape phone or a small tablet can fit two 140 vp tiles and a readable plot.
+    // Keep large portrait windows stacked, even if their short side is over 920 vp.
+    if (height <= 0)
+        return width >= 920;
+    return width >= 920 ? width >= height : width >= 720 && width >= 1.2 * height;
+}
+function compactPanes(width, height) {
+    return twoPanes(width, height) && (width < 920 || (height > 0 && height < 670));
+}
+function columns(width, height = 0) {
+    return width < 310 ? 1 : width >= 600 && !twoPanes(width, height) ? 3 : 2;
+}
+function pagePadding(width) {
+    return width >= 920 ? 28 : width >= 600 ? 22 : width >= 360 ? 16 : 10;
+}
+function chartRGB(tone, dark) {
+    if (tone === 'watch')
+        return dark ? '255,188,123' : '184,112,38';
+    if (tone === 'high')
+        return dark ? '255,145,151' : '194,79,82';
+    return dark ? '99,214,177' : '47,145,116';
+}
+class Scale {
+    constructor(t, width, height, metric) {
+        this.left = 2;
+        this.top = 9;
+        // Fit the plotted bucket means. Individual extrema stay in the footer and callout.
+        let min = t.points.length ? t.points[0].value : 0;
+        let max = min;
+        for (const p of t.points) {
+            min = Math.min(p.value, min);
+            max = Math.max(p.value, max);
+        }
+        const decimal = air_1.METRICS[metric].decimals > 0;
+        const floor = decimal ? 0.8 : 2;
+        const span = Math.max(max - min, floor);
+        this.low = Math.max(min >= 0 ? 0 : -Infinity, min - 0.22 * span);
+        this.high = Math.max(this.low + floor * 0.5, max + 0.20 * span);
+        this.bottom = Math.max(30, height - 25);
+        this.start = t.start;
+        this.end = Math.max(t.end, t.start + 1);
+        const digits = Math.max(1, Math.floor(Math.log10(Math.max(1, Math.abs(this.low), this.high))) + 1);
+        const target = Math.max(decimal ? 0.1 : 1, (this.high - this.low) /
+            Math.max(3, Math.min(6, Math.floor((this.bottom - this.top) / 23))));
+        const power = Math.pow(10, Math.floor(Math.log10(target)));
+        const ratio = target / power;
+        this.tick = power * (ratio < 1.5 ? 1 : ratio < 3.5 ? 2 : ratio < 7.5 ? 5 : 10);
+        this.right = Math.max(this.left + 1, width - 17 -
+            (digits + (this.tick < 1 ? 2 : 0) + (this.low < 0 ? 1 : 0)) * (width >= 420 ? 10 : 8));
+    }
+    x(t) {
+        return this.left + Math.max(0, Math.min(1, (t - this.start) / (this.end - this.start))) * (this.right - this.left);
+    }
+    y(v) {
+        return this.bottom - (v - this.low) / (this.high - this.low) * (this.bottom - this.top);
+    }
+    ratio(x) { return (x - this.left) / (this.right - this.left); }
+    times() {
+        const span = this.end - this.start;
+        const count = Math.max(2, Math.min(6, Math.floor((this.right - this.left) / (span > 90 * air_1.DAY ? 87 : 68))));
+        const hour = 3600000;
+        const units = [1000, 5000, 15000, 30000, 60000, 300000, 600000, 900000, 1800000, hour, 2 * hour, 3 * hour, 4 * hour, 6 * hour,
+            8 * hour, 12 * hour, air_1.DAY, 2 * air_1.DAY, 3 * air_1.DAY, 5 * air_1.DAY, 7 * air_1.DAY, 10 * air_1.DAY, 14 * air_1.DAY];
+        const dates = [];
+        if (span > 90 * air_1.DAY) {
+            const d = new Date(this.start);
+            const months = Math.max(1, Math.round(span / (30.44 * air_1.DAY * count)));
+            let month = Math.ceil((d.getMonth() + d.getFullYear() * 12) / months) * months;
+            for (let i = 0; i < count + 3; i++) {
+                const at = new Date(Math.floor(month / 12), month % 12, 1).getTime();
+                if (at > this.end)
+                    break;
+                if (at > this.start)
+                    dates.push(at);
+                month += months;
+            }
+        }
+        else {
+            const candidate = units.find(s => s >= span / (count + 0.5)) || Math.ceil(span / (air_1.DAY * count)) * air_1.DAY;
+            const step = span > 2 * air_1.DAY ? Math.max(air_1.DAY, candidate) : candidate;
+            const offset = new Date(this.start).getTimezoneOffset() * 60000;
+            const first = Math.floor((this.start - offset) / step) * step + offset + step;
+            for (let at = first; at <= this.end; at += step)
+                dates.push(at);
+        }
+        return dates;
+    }
+    axisTime(at) {
+        const span = this.end - this.start;
+        if (span < 300000)
+            return (0, air_1.stamp)(at, false, true);
+        if (span <= 2 * air_1.DAY)
+            return (0, air_1.stamp)(at, false);
+        if (span <= 90 * air_1.DAY)
+            return (0, air_1.stamp)(at).slice(0, 5);
+        return new Date(at).getFullYear().toString() + '/' + (0, air_1.stamp)(at).slice(0, 2);
+    }
+}
+exports.Scale = Scale;
+// A monotone cubic uses flat tangents at corners and extrema. It never creates a spike
+// or a threshold crossing not present in the measured data.
+function tangent(left, right) {
+    if (left * right <= 0)
+        return 0;
+    return 2 * left * right / (left + right);
+}
+class Bubble {
+    constructor(width, height, x, y, details) {
+        const wide = width >= 420;
+        const inset = 6;
+        const gap = wide ? 18 : 14;
+        this.w = Math.min(width - 2 * inset, wide ? 222 : 181);
+        this.h = (wide ? 74 : 62) + (details ? (wide ? 23 : 19) : 0);
+        this.x = x + gap;
+        this.y = y - this.h / 2 - 4;
+        if (this.x + this.w > width - inset) {
+            this.x = x - gap - this.w;
+            if (this.x < inset) {
+                // A narrow phone may have no room on either side. Move above or below the finger.
+                this.x = Math.max(inset, Math.min(width - this.w - inset, x - this.w / 2));
+                this.y = y > height / 2 ? y - gap - this.h : y + gap;
+                if (this.h > height / 2 - inset - 2)
+                    this.h = height / 2 - inset - 2;
+            }
+        }
+        this.y = Math.max(inset, Math.min(this.y, height - inset - this.h));
+    }
+}
+exports.Bubble = Bubble;
+function cardRadius(physicalVp, width) {
+    if (physicalVp > 0 && Number.isFinite(physicalVp)) {
+        // Keep the smallest tiles clear of their content even on large-radius displays.
+        return Math.min(physicalVp, width < 360 ? 26 : 36);
+    }
+    return width >= 600 ? 28 : (width >= 360 ? 22 : 18);
+}
+
+})(modules.presentation={},p=>core(p.slice(2)));
+(function(exports,require){
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.CardData = void 0;
+exports.cardForSize = cardForSize;
+exports.cardData = cardData;
+const air_1 = require("./air");
+// Explicit white list. No host, MQTT account, password, raw reply or setup draft leaves the app.
+class CardData {
+    constructor() {
+        this.corner = 28;
+        this.title = '';
+        this.sampled = '';
+        this.paused = false;
+        this.offline = false;
+        this.pm25 = '—';
+        this.pm10 = '—';
+        this.co2 = '—';
+        this.temperature = '—';
+        this.humidity = '—';
+        this.tvoc = '—';
+    }
+}
+exports.CardData = CardData;
+function cardForSize(data, wide) {
+    // Multiple forms can share a single reading, but their layouts must stay independent.
+    const copy = Object.assign(new CardData(), data);
+    if (wide !== undefined)
+        copy.wide = wide;
+    return copy;
+}
+function cardData(name, sample, enabled, failed) {
+    const data = new CardData();
+    data.title = name;
+    data.paused = !enabled;
+    data.offline = failed;
+    if (sample.at && (0, air_1.hasData)(sample)) {
+        data.sampled = (0, air_1.stamp)(sample.at);
+        data.pm25 = (0, air_1.displayValue)(0, sample.values[0]);
+        data.pm10 = (0, air_1.displayValue)(1, sample.values[1]);
+        data.co2 = (0, air_1.displayValue)(2, sample.values[2]);
+        data.temperature = (0, air_1.displayValue)(3, sample.values[3]);
+        data.humidity = (0, air_1.displayValue)(4, sample.values[4]);
+        data.tvoc = (0, air_1.displayValue)(5, sample.values[5]);
+    }
+    return data;
+}
+
+})(modules.card={},p=>core(p.slice(2)));
+// Loaded only in the generated offline layout preview.
+const $ = selector=>document.querySelector(selector);
+const main = $('main');
+const state = {width:1280, metric:2, period:0, english:false, dark:false, page:'demo'};
+const px = x=>typeof x==='number'?x+'px':x;
+const inset = v=>typeof v==='object'?['top','right','bottom','left'].map(k=>px(v[k]||0)).join(' '):px(v);
+const axis = v=>({Start:'flex-start',Top:'flex-start',Center:'center',Bottom:'flex-end',End:'flex-end'})[v];
+const make = tag=>document.createElement(tag);
+function toDOM({kind,args:[arg],attrs:a,children}) {
+  const tag = ({Button:'button',Text:'span',Image:'img',Canvas:'canvas'})[kind] || 'div';
+  const e = tag==='canvas' ? arg.canvas : make(tag);
+  e.className = kind;
+  if (tag==='img') e.src='AppScope/resources/base/media/skylight.png';
+  if (kind==='Text'||kind==='Button'&&typeof arg==='string') e.textContent=arg;
+  if (kind==='TextInput') e.textContent=arg.placeholder;
+  if (kind==='Button') {
+    const enabled = state.page==='demo'||['体验示例','Explore sample data'].includes(arg);
+    e.disabled=!enabled||a.enabled===false;
+    if (enabled) e.onclick=a.onClick;
+  }
+  if (a.accessibilityText) e.setAttribute('aria-label',a.accessibilityText);
+  const s=e.style;
+  for(const key of ['width','height','lineHeight','fontSize','borderRadius','flexShrink']) {
+    if (a[key]!==undefined) s[key]=key==='flexShrink'?a[key]:px(a[key]);
+  }
+  if (a.fontColor) s.color=a.fontColor;
+  if (a.fontWeight) s.fontWeight=a.fontWeight==='Medium'?500:700;
+  if (a.backgroundColor||a.fill||a.color) s.backgroundColor=a.backgroundColor||a.fill||a.color;
+  if (a.clip) s.overflow='hidden';
+  if (a.opacity!==undefined) s.opacity=a.opacity;
+  if (a.hitTestBehavior==='None') s.pointerEvents='none';
+  if (a.textShadow) {
+    s.textShadow='0 0 '+px(a.textShadow.radius)+' '+a.textShadow.color;
+    e.classList.add('advisory-glow');
+  }
+  if (a.scale && a.border) {
+    e.classList.add('advisory-ring');
+    s.setProperty('--expansion', 1+8/(12+arg.length*(state.english?6:11)));
+  }
+  if (a.border) s.border=px(a.border.width)+' solid '+a.border.color;
+  if (a.padding!==undefined) s.padding=inset(a.padding);
+  if (a.margin) s.margin=inset(a.margin);
+  if (a.layoutWeight) s.flex=a.layoutWeight+' 1 0';
+  if (a.constraintSize) for(const [k,v] of Object.entries(a.constraintSize)) s[k]=px(v);
+  if (a.alignItems) s.alignItems=axis(a.alignItems);
+  if (a.justifyContent) s.justifyContent=axis(a.justifyContent);
+  if (a.textAlign) s.textAlign=a.textAlign==='End'?'right':'center';
+  if (a.maxLines===1) Object.assign(s,{overflow:'hidden',whiteSpace:'nowrap',textOverflow:'ellipsis'});
+  if (a.position) Object.assign(s,{position:'absolute',top:px(a.position.y),left:px(a.position.x),marginLeft:px(a.translate?.x||0)});
+  if (a.minFontSize) e.dataset.min=a.minFontSize;
+  if (arg?.space) s.gap=px(arg.space);
+  for (const child of children) e.append(toDOM(child));
+  return e;
+}
+function canvasContext() {
+  const canvas=make('canvas'), ctx=canvas.getContext('2d');
+  Object.defineProperties(ctx,{width:{get:()=>canvas.clientWidth},height:{get:()=>canvas.clientHeight}});
+  return ctx;
+}
+const controller={
+  focus(metric,period){state.metric=metric;state.period=period;draw();},
+  home(){changePage('setup');},
+  demo(elevated=false){state.elevated=elevated;state.metric=2;changePage('demo');}
+};
+function changePage(mode){state.page=mode;draw();}
+function draw() {
+  main.style.width=state.width?px(state.width):'100%';
+  $('nav b').textContent=state.english?'Skylight Air':'Skylight · 空气';
+  const width=main.clientWidth, screen=demo(undefined,state.metric,state.period,state.elevated);
+  const view=create({...state,overrides,canvas:canvasContext});
+  main.style.backgroundColor=view.colors.page;
+  main.style.color=view.colors.note;
+  document.body.style.backgroundColor=state.dark?'#070f13':'#e3ebed';
+  $('footer').style.color=view.colors.note;
+  for(const item of document.querySelectorAll('#sizes button')) item.classList.toggle('active',Number(item.dataset.w)===state.width);
+  $('#page').textContent=state.page==='setup'?'空气':'设置';
+  $('#cards').textContent=state.page==='card'?'空气':'卡片';
+  $('#theme').textContent=state.dark?'浅色':'深色';
+  $('#lang').textContent=state.english?'中文':'EN';
+  if(state.page==='card') {
+    const tray=make('aside');
+    for(const wide of [false,true]) {
+      const props=core('card').cardData(state.english?'Living room':'客厅',screen.sample,true,false);
+      view.render('widget/AirCard',{...props,wide});
+      const card=toDOM(view.root.children.at(-1));
+      card.style.width=wide?'328px':'156px';card.style.maxWidth='100%';card.style.height='156px';
+      tray.append(card);
+    }
+    main.replaceChildren(tray);
+  } else {
+    screen.mode=state.page;
+    const height=state.width===0?window.innerHeight:(state.width===1280?840:state.width===844?390:state.width===390?844:1200);
+    view.render('pages/Index',{screen,versionLabel:previewVersion,windowWidth:width,windowHeight:height,controller});
+    main.replaceChildren(toDOM(view.root.children[0]));
+  }
+  for(const node of main.querySelectorAll('[data-min]')) {
+    let size=parseFloat(node.style.fontSize);
+    while (size>+node.dataset.min && node.scrollWidth>node.clientWidth+1) node.style.fontSize=px(--size);
+  }
+  const chart=view.instances.find(c=>c.ctx);
+  if(chart) {
+    const factor=Math.max(1,window.devicePixelRatio);
+    for(const ctx of [chart.ctx,chart.front]){
+      ctx.canvas.width=Math.round(ctx.width*factor);
+      ctx.canvas.height=Math.round(ctx.height*factor);
+      ctx.scale(factor,factor);
+    }
+    chart.overlayReady=true; chart.ready=true; chart.paint();
+    const canvas=chart.ctx.canvas;
+    const pick=e=>chart.pick(e.clientX-canvas.getBoundingClientRect().left);
+    canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pick(e);};
+    canvas.onpointermove=pick;
+    canvas.onpointerup=e=>{if(e.pointerType!=='mouse')chart.linger();};
+    canvas.onpointercancel=()=>chart.dismiss();
+    canvas.onpointerleave=e=>{if(e.pointerType==='mouse'&&!canvas.hasPointerCapture(e.pointerId))chart.dismiss();};
+  }
+}
+$('#page').onclick=()=>changePage(state.page==='setup'?'demo':'setup');
+$('#cards').onclick=()=>changePage(state.page==='card'?'demo':'card');
+$('#theme').onclick=()=>{state.dark=!state.dark;draw();};
+$('#lang').onclick=()=>{state.english=!state.english;draw();};
+$('#sizes').onclick=e=>{if(e.target.dataset.w!==undefined) {state.width=Number(e.target.dataset.w);draw();}};
+window.addEventListener('resize',draw);
+draw();
+
+</script>
+</html>

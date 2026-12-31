@@ -1,0 +1,52 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "查看大金空气传感器的实时读数和历史趋势"
+    },
+    {
+      "name": "form_name",
+      "value": "Skylight · 空气"
+    },
+    {
+      "name": "form_desc",
+      "value": "查看最近一次采样和时间，轻触打开 Skylight · 空气"
+    },
+    {
+      "name": "form_open",
+      "value": "打开应用连接设备"
+    },
+    {
+      "name": "form_no_data",
+      "value": "暂无读数"
+    },
+    {
+      "name": "form_t",
+      "value": "温度"
+    },
+    {
+      "name": "form_h",
+      "value": "湿度"
+    },
+    {
+      "name": "form_last",
+      "value": "上次采样"
+    },
+    {
+      "name": "form_paused",
+      "value": "已暂停"
+    },
+    {
+      "name": "form_offline",
+      "value": "连接中断"
+    },
+    {
+      "name": "lock_name",
+      "value": "锁屏空气"
+    },
+    {
+      "name": "lock_desc",
+      "value": "显示 CO₂、PM2.5 和采样时间"
+    }
+  ]
+}

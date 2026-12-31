@@ -1,0 +1,52 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Live readings and trends from your Daikin air sensor"
+    },
+    {
+      "name": "form_name",
+      "value": "Skylight Air"
+    },
+    {
+      "name": "form_desc",
+      "value": "Latest measurements and sample time. Tap to open Skylight Air."
+    },
+    {
+      "name": "form_open",
+      "value": "Open Skylight Air to connect"
+    },
+    {
+      "name": "form_no_data",
+      "value": "No readings"
+    },
+    {
+      "name": "form_t",
+      "value": "Temp"
+    },
+    {
+      "name": "form_h",
+      "value": "Humidity"
+    },
+    {
+      "name": "form_last",
+      "value": "Sampled"
+    },
+    {
+      "name": "form_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "form_offline",
+      "value": "Offline"
+    },
+    {
+      "name": "lock_name",
+      "value": "Air on Lock Screen"
+    },
+    {
+      "name": "lock_desc",
+      "value": "CO₂, PM2.5 and sample time"
+    }
+  ]
+}

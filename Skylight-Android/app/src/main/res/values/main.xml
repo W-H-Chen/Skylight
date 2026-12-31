@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Skylight · 空气</string>
+    <string name="widget_description">显示最近的空气读数和采样时间，点按打开应用</string>
+    <string name="connect">打开应用连接设备</string>
+    <string name="paused">已暂停</string>
+    <string name="offline">离线</string>
+    <string name="waiting">等待读数</string>
+    <string name="updated">上次采样</string>
+    <string name="temp">温度</string>
+    <string name="humidity">湿度</string>
+    <string name="retry">重新打开</string>
+    <string name="failed">暂时无法打开，请检查系统 WebView 是否可用。</string>
+    <color name="page">#F1F5F6</color>
+    <color name="card">#FFFFFF</color>
+    <color name="ink">#172A33</color>
+    <color name="note">#52686F</color>
+    <color name="accent">#00766A</color>
+    <style name="AirTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:statusBarColor">@color/page</item>
+        <item name="android:navigationBarColor">@color/page</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
