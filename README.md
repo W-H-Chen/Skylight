@@ -2,13 +2,21 @@
 
 # <img src="docs/demos/skylight.png" width="44" height="44" align="absmiddle" alt="Skylight 图标" /> Skylight
 
-**抬眼看 AI 任务的实时进度，点一下回到对应对话。**
+**一眼看清 Mac 上的 AI 任务进度，点一下回到对应对话。**
 
-**简体中文** · [English](README_en.md)　｜　[下载 Mac 通用版](https://github.com/W-H-Chen/Skylight/releases/latest) · [更新日志](CHANGELOG.md)
+**简体中文** · [English](README_en.md)　｜　[发布说明与校验值](https://github.com/W-H-Chen/Skylight/releases/latest) · [Mac 更新日志](CHANGELOG.md)
 
-macOS 13+ · Apple Silicon & Intel · 源码 v4.1.1 · [正式版](https://github.com/W-H-Chen/Skylight/releases/latest)
+[**macOS 通用版 · ZIP**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-v4.0-macOS-Universal.zip)　｜　[**Android · APK**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.0.1-Android.apk)　｜　[**鸿蒙 HarmonyOS · HAP（需签名）**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.2.4-HarmonyOS-unsigned.hap)
 
 </div>
+
+**Skylight · 空气（Skylight Air）** 适用于安卓和鸿蒙，**仅提供大金（Daikin）空气传感器监测功能**。用手机或平板查看六项实时读数和历史趋势，也可以把读数放到桌面小组件上。
+
+Android 版可直接安装，鸿蒙版需[自行签名](https://github.com/W-H-Chen/Skylight/blob/mobile/Skylight-HarmonyOS/docs/DEVICE.md)　·　[移动端源码与界面预览](https://github.com/W-H-Chen/Skylight/tree/mobile)
+
+## Skylight for Mac
+
+macOS 13+ · Apple Silicon & Intel · 源码 v4.1.1 · [正式版 v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0)
 
 Skylight 是一款用 Swift 开发的原生 macOS 菜单栏工具。你可以随时查看 AI 任务进度，让 Mac 在长时间运行任务时保持唤醒，接入大金传感器监测室内空气质量，也能查看网络流量。四项功能可按需启用。
 
@@ -144,7 +152,7 @@ Skylight 是一款用 Swift 开发的原生 macOS 菜单栏工具。你可以随
 
 </details>
 
-## 安装与上手
+## 在 Mac 上安装与使用
 
 支持 **macOS 13 及以上**，兼容 Apple Silicon 和 Intel。
 

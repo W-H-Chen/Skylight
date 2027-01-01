@@ -2,13 +2,21 @@
 
 # <img src="docs/demos/skylight.png" width="44" height="44" align="absmiddle" alt="Skylight app icon" /> Skylight
 
-**See live AI task progress at a glance. Click a task to return to its chat.**
+**Check AI task progress at a glance on Mac. Click a task to return to its chat.**
 
-[简体中文](README.md) · **English**　｜　[Download for Mac](https://github.com/W-H-Chen/Skylight/releases/latest) · [Changelog](CHANGELOG.md)
+[简体中文](README.md) · **English**　｜　[Release notes & checksums](https://github.com/W-H-Chen/Skylight/releases/latest) · [Mac changelog](CHANGELOG.md)
 
-macOS 13+ · Apple silicon & Intel · Source v4.1.1 · [Stable release](https://github.com/W-H-Chen/Skylight/releases/latest)
+[**macOS Universal ZIP**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-v4.0-macOS-Universal.zip)　｜　[**Android APK**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.0.1-Android.apk)　｜　[**HarmonyOS HAP (signing required)**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.2.4-HarmonyOS-unsigned.hap)
 
 </div>
+
+**Skylight Air** for Android and HarmonyOS is **exclusively for monitoring Daikin air sensors**. View six live readings, explore trends and add home screen widgets on phones and tablets.
+
+Install the Android APK directly or [sign the HarmonyOS HAP](https://github.com/W-H-Chen/Skylight/blob/mobile/Skylight-HarmonyOS/docs/DEVICE.md) before installing. [Mobile source and previews](https://github.com/W-H-Chen/Skylight/tree/mobile)
+
+## Skylight for Mac
+
+macOS 13+ · Apple silicon & Intel · Source v4.1.1 · [Stable release v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0)
 
 Skylight is a native macOS menu bar app built with Swift. Follow AI tasks in real time, keep your Mac awake during long jobs, monitor indoor air quality with a Daikin sensor and check network traffic. Enable just the features you need.
 
@@ -144,7 +152,7 @@ History is opt-in. Select air readings, app traffic, sites and domains, or traff
 
 </details>
 
-## Get started
+## Get started on Mac
 
 Requires **macOS 13 or later**. The universal build runs on Apple silicon and Intel Macs.
 
