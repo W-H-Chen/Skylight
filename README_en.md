@@ -2,25 +2,25 @@
 
 # <img src="docs/demos/skylight.png" width="44" height="44" align="absmiddle" alt="Skylight app icon" /> Skylight
 
-**Four tools in your Mac menu bar. Turn on just the ones you need.**
+**Four tools in your Mac menu bar**
 
-**AI tasks and quotas** · **Keep your Mac awake** · **Network traffic** · **Daikin air monitoring**
+**AI tasks & quotas** · **Keep awake**<br>**Traffic stats** · **Daikin air sensors**
 
-[**Download the full Mac app (Universal ZIP)**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-v4.0-macOS-Universal.zip) · macOS 13+ · Apple silicon and Intel
+[**Download the full Mac app (ZIP)**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-v4.0-macOS-Universal.zip)
 
-[简体中文](README.md) · **English**　｜　[Release notes & checksums](https://github.com/W-H-Chen/Skylight/releases/latest) · [Mac changelog](CHANGELOG.md)
+[中文](README.md) · **EN** · [Releases](https://github.com/W-H-Chen/Skylight/releases/latest) · [Changelog](CHANGELOG.md)
 
 </div>
 
-> **Skylight Air · Dedicated app for Android and HarmonyOS**
+> **Skylight Air · Mobile edition**
 >
-> This standalone app for phones and tablets focuses exclusively on **Daikin air sensor monitoring**. View six live readings, explore trends and add home screen widgets without a Mac.
+> The Android and HarmonyOS edition is **exclusively for monitoring Daikin air sensors** on phones and tablets. View six live readings, explore trends and add home screen widgets without a Mac. [Source and previews](https://github.com/W-H-Chen/Skylight/tree/mobile)
 >
-> [**Download Android APK**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.0.1-Android.apk) · [**Download HarmonyOS HAP**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.2.4-HarmonyOS-unsigned.hap) ([signing required](https://github.com/W-H-Chen/Skylight/blob/mobile/Skylight-HarmonyOS/docs/DEVICE.md)) · [Mobile source and previews](https://github.com/W-H-Chen/Skylight/tree/mobile)
+> [**Android APK**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.0.1-Android.apk) · Install directly<br>[**HarmonyOS HAP**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.2.4-HarmonyOS-unsigned.hap) · [Sign first](https://github.com/W-H-Chen/Skylight/blob/mobile/Skylight-HarmonyOS/docs/DEVICE.md)
 
 ## Skylight for Mac
 
-[Stable release v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0) · Source v4.1.1
+macOS 13+ · Universal for Apple silicon and Intel · [Stable release v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0) · Source v4.1.1
 
 Skylight is a native macOS app built with Swift. Open the panel from the menu bar, the notch or the Crystal Orb to switch between tools.
 

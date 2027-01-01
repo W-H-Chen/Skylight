@@ -2,25 +2,25 @@
 
 # <img src="docs/demos/skylight.png" width="44" height="44" align="absmiddle" alt="Skylight 图标" /> Skylight
 
-**Mac 上的多功能菜单栏工具，四项功能可独立开启**
+**Mac 菜单栏，四项功能按需开启**
 
-**AI 任务与订阅额度**　·　**定时常醒与合盖运行**　·　**网络流量统计**　·　**大金空气监测**
+**AI 任务与额度** · **常醒与合盖运行**<br>**网络流量统计** · **大金空气监测**
 
-[**下载 Mac 完整版（通用 ZIP）**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-v4.0-macOS-Universal.zip)　·　macOS 13+　·　Apple Silicon 与 Intel
+[**下载 Mac 完整版（通用 ZIP）**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-v4.0-macOS-Universal.zip)
 
-**简体中文** · [English](README_en.md)　｜　[发布说明与校验值](https://github.com/W-H-Chen/Skylight/releases/latest) · [Mac 更新日志](CHANGELOG.md)
+**中文** · [English](README_en.md) · [发布说明](https://github.com/W-H-Chen/Skylight/releases/latest) · [更新日志](CHANGELOG.md)
 
 </div>
 
-> **Skylight · 空气（Skylight Air）｜安卓与鸿蒙专版**
+> **Skylight · 空气｜移动专版**
 >
-> 这款手机和平板应用**仅提供 Mac 版中的大金（Daikin）空气传感器监测功能**。可查看六项实时读数和历史趋势，也可把读数放到桌面小组件上，无需 Mac 保持开机。
+> Skylight Air 专为安卓和鸿蒙手机、平板设计，**仅提供 Mac 版中的大金（Daikin）空气传感器监测功能**。支持六项读数、历史趋势和桌面小组件。[源码与预览](https://github.com/W-H-Chen/Skylight/tree/mobile)
 >
-> [**下载 Android APK**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.0.1-Android.apk)　·　[**下载鸿蒙 HarmonyOS HAP**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.2.4-HarmonyOS-unsigned.hap)（需[自行签名](https://github.com/W-H-Chen/Skylight/blob/mobile/Skylight-HarmonyOS/docs/DEVICE.md)）　·　[移动端源码与预览](https://github.com/W-H-Chen/Skylight/tree/mobile)
+> [**Android APK**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.0.1-Android.apk) · 可直接安装<br>[**HarmonyOS HAP**](https://github.com/W-H-Chen/Skylight/releases/download/air-2026.12.31/Skylight-Air-v1.2.4-HarmonyOS-unsigned.hap) · [需签名](https://github.com/W-H-Chen/Skylight/blob/mobile/Skylight-HarmonyOS/docs/DEVICE.md)
 
 ## Skylight for Mac
 
-[正式版 v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0) · 源码 v4.1.1
+macOS 13+ · Apple Silicon 与 Intel · [正式版 v4.0](https://github.com/W-H-Chen/Skylight/releases/tag/v4.0) · 源码 v4.1.1
 
 Skylight 是用 Swift 编写的原生 macOS 应用。你可以从菜单栏、灵动刘海或水晶悬浮球打开面板，在四项功能之间切换。
 
